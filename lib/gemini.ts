@@ -4,6 +4,7 @@ import {
   Type,
   type GenerateContentConfig,
   type GenerateContentParameters,
+  type GenerateContentResponse,
   type Schema,
 } from '@google/genai';
 import type { Recipe, Seasoning } from './types';
@@ -685,6 +686,42 @@ function isFallbackWorthy(error: unknown): boolean {
   );
 }
 
+/**
+ * QUOTA / CONSUMO: por que registramos tokens.
+ *
+ * La API de Gemini NO tiene endpoint para leer "cuanto me queda": el unico
+ * sitio donde se ve la cuota consumida es AI Studio
+ * (https://aistudio.google.com/rate-limit). Lo que si devuelve cada respuesta
+ * es `usageMetadata`, con los tokens que acaba de costar la llamada.
+ *
+ * Sin esto volabamos a ciegas: si un dia la app empieza a devolver 429 no
+ * habria forma de saber si fue por peticiones (RPM/RPD) o por tokens (TPM).
+ * Con esto, cada analisis deja DOS lineas en los logs de Vercel
+ * (`[gemini] consumo`) y se puede sumar a mano o filtrar por `modelo`.
+ *
+ * Nunca se registra la imagen ni el prompt: solo numeros.
+ */
+function logUsage(
+  model: string,
+  usage: GenerateContentResponse['usageMetadata'],
+  ms: number,
+): void {
+  if (!usage) return;
+
+  const entrada = usage.promptTokenCount ?? 0;
+  const razonamiento = usage.thoughtsTokenCount ?? 0;
+  const salida = (usage.candidatesTokenCount ?? 0) + razonamiento;
+
+  console.info('[gemini] consumo', {
+    modelo: model,
+    ms,
+    entrada,
+    salida,
+    razonamiento,
+    total: usage.totalTokenCount ?? entrada + salida,
+  });
+}
+
 /** Una sola llamada al modelo: pide JSON, comprueba que hay texto y lo parsea. */
 async function requestJson(
   client: GoogleGenAI,
@@ -716,6 +753,7 @@ async function requestJson(
   });
 
   try {
+    const callStartedAt = Date.now();
     const call = client.models.generateContent({
       model,
       contents,
@@ -737,6 +775,10 @@ async function requestJson(
     if (!text) {
       throw new Error('Gemini devolvio una respuesta vacia.');
     }
+
+    // Tokens que acaba de costar esta llamada. Es la unica forma de vigilar la
+    // cuota desde dentro de la app (la API no expone "cuanto queda").
+    logUsage(model, response.usageMetadata, Date.now() - callStartedAt);
 
     return parseJsonLoosely(text);
   } finally {

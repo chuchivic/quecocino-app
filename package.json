@@ -9,7 +9,8 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-icons.ps1"
+    "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-icons.ps1",
+    "gemini:check": "node scripts/gemini-check.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
