@@ -118,6 +118,39 @@ const MAX_RECIPES = 5;
 const MIN_RECIPES = 3;
 
 /**
+ * PRESUPUESTO DE TIEMPO (esto es lo que evita que la app "se quede pillada").
+ *
+ * Una funcion serverless de Vercel se corta al llegar a su limite (`maxDuration`,
+ * ver app/layout.tsx). Si Gemini tarda mas que eso, el navegador se queda con la
+ * ruleta girando y sin respuesta: ese es justo el sintoma de "se ha quedado
+ * pillado mirando dentro de tu nevera". Y en la capa gratuita eso pasa: con el
+ * modelo saturado llega un 503, se reintenta con el respaldo y entre una cosa y
+ * otra el tiempo se agota.
+ *
+ * Como un analisis son DOS llamadas seguidas, el tiempo se reparte asi:
+ *  - `PER_CALL_TIMEOUT_MS`: tope por intento, pasado al SDK (`httpOptions.timeout`)
+ *    para que corte la conexion de verdad en vez de dejarla colgada.
+ *  - `MIN_ATTEMPT_MS`: si queda menos que esto, ni empezamos el intento (fallaria
+ *    igual y solo gastaria cuota). Preferimos un error claro y rapido.
+ *  - El presupuesto total de las dos llamadas lo decide quien orquesta
+ *    (app/actions.ts) y nos lo pasa como `deadline` (epoch en milisegundos), de
+ *    modo que el paso 2 solo gasta el tiempo que el paso 1 no se ha comido.
+ */
+const PER_CALL_TIMEOUT_MS = 20_000;
+const MIN_ATTEMPT_MS = 6_000;
+const TIMEOUT_MESSAGE = 'Gemini esta tardando demasiado. Vuelve a intentarlo en un momento.';
+
+/**
+ * Milisegundos que podemos dejar correr un intento, o `null` si ya no queda
+ * presupuesto para uno que valga la pena.
+ */
+function attemptTimeout(deadline?: number): number | null {
+  const remaining = deadline ? deadline - Date.now() : PER_CALL_TIMEOUT_MS;
+  if (remaining < MIN_ATTEMPT_MS) return null;
+  return Math.min(PER_CALL_TIMEOUT_MS, remaining);
+}
+
+/**
  * Cliente singleton (mismo razonamiento que en supabaseClient.ts):
  * lo creamos la primera vez que se usa para poder dar un error claro si falta
  * la clave, sin romper el build de Next.js cuando todavia no hay .env.local.
@@ -426,6 +459,7 @@ function generationConfig(
   schema: Schema,
   temperature: number,
   thinkingLevel: ThinkingLevel,
+  timeoutMs: number,
 ): GenerateContentConfig {
   return {
     // 1) Le pedimos JSON y solo JSON. Con esta opcion Gemini no puede devolver
@@ -446,6 +480,20 @@ function generationConfig(
     //    latencia y menos coste. Para "leer" una foto no hace falta pensar
     //    mucho; para inventar recetas, un punto mas.
     thinkingConfig: { thinkingLevel },
+    // 6) Corte de la peticion HTTP. Sin esto, si el modelo se queda pensando,
+    //    el fetch no termina nunca y la funcion de Vercel muere por timeout sin
+    //    devolver nada: la UI se queda "pillada". Con esto el SDK aborta y
+    //    nosotros podemos responder con un error entendible.
+    //
+    // 7) Y MUY IMPORTANTE: `attempts: 1` apaga los reintentos INTERNOS del SDK.
+    //    Por defecto @google/genai reintenta 5 veces con backoff exponencial
+    //    (1s, 2s, 4s, 8s...) y considera reintentables los 429 y los 5xx. O sea
+    //    que un 503 se convertia en ~20 s de espera silenciosa ANTES de llegar a
+    //    nuestro respaldo, que a su vez volvia a reintentar 5 veces. Resultado:
+    //    la funcion se moria por tiempo y la app se quedaba "mirando dentro de
+    //    tu nevera" para siempre. Aqui el unico reintento es el nuestro: un
+    //    fallo claro e inmediato y, si toca, cambio de modelo.
+    httpOptions: { timeout: timeoutMs, retryOptions: { attempts: 1 } },
   };
 }
 
@@ -514,28 +562,48 @@ async function requestJson(
  * tambien esta en la capa gratuita. Se reutiliza exactamente el mismo
  * contenido y la misma configuracion, asi que la respuesta es equivalente;
  * solo cambia contra que contador de cuota se factura la peticion.
+ *
+ * El reintento NO es a cualquier precio: si el presupuesto (`deadline`) ya no
+ * da para otro intento decente, devolvemos el error original en vez de dejar al
+ * usuario esperando a que la funcion de Vercel se corte por timeout.
  */
 async function generateJson(params: {
   contents: GenerateContentParameters['contents'];
   schema: Schema;
   temperature: number;
   thinkingLevel: ThinkingLevel;
+  /** Epoch (ms) en que se agota el presupuesto total del analisis. */
+  deadline?: number;
 }): Promise<unknown> {
   const client = getGeminiClient();
-  const config = generationConfig(params.schema, params.temperature, params.thinkingLevel);
-
   const primary = getModelName();
 
+  const firstTimeout = attemptTimeout(params.deadline);
+  if (firstTimeout === null) throw new Error(TIMEOUT_MESSAGE);
+
   try {
-    return await requestJson(client, primary, params.contents, config);
+    return await requestJson(
+      client,
+      primary,
+      params.contents,
+      generationConfig(params.schema, params.temperature, params.thinkingLevel, firstTimeout),
+    );
   } catch (error) {
     const fallback = getFallbackModelName();
     if (!fallback || !isFallbackWorthy(error)) throw error;
 
+    const retryTimeout = attemptTimeout(params.deadline);
+    if (retryTimeout === null) throw error;
+
     const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
     console.warn(`[gemini] ${primary} fallo (${reason}). Reintentando con ${fallback}...`);
 
-    return requestJson(client, fallback, params.contents, config);
+    return requestJson(
+      client,
+      fallback,
+      params.contents,
+      generationConfig(params.schema, params.temperature, params.thinkingLevel, retryTimeout),
+    );
   }
 }
 
@@ -556,10 +624,13 @@ async function generateJson(params: {
  * Alternativa mas ligera (menos bytes en la peticion): `fileData.fileUri` con
  * la URL publica. Buena idea cuando las fotos empiecen a ser grandes.
  */
-export async function extractIngredientsFromImage(image: {
-  base64: string;
-  mimeType: string;
-}): Promise<string[]> {
+export async function extractIngredientsFromImage(
+  image: {
+    base64: string;
+    mimeType: string;
+  },
+  options: { deadline?: number } = {},
+): Promise<string[]> {
   const parsed = (await generateJson({
     contents: [
       { inlineData: { data: image.base64, mimeType: image.mimeType } },
@@ -570,6 +641,7 @@ export async function extractIngredientsFromImage(image: {
     temperature: 0.1,
     // Percibir objetos es una tarea de reconocimiento, no de razonamiento.
     thinkingLevel: ThinkingLevel.LOW,
+    deadline: options.deadline,
   })) as { ingredients?: unknown };
 
   return normalizeIngredients(parsed?.ingredients);
@@ -579,7 +651,10 @@ export async function extractIngredientsFromImage(image: {
  * PASO 2: ingredientes -> recetas.
  * No se envia imagen: es una llamada de texto pura, mas rapida y barata.
  */
-export async function suggestRecipesFromIngredients(ingredients: string[]): Promise<Recipe[]> {
+export async function suggestRecipesFromIngredients(
+  ingredients: string[],
+  options: { deadline?: number } = {},
+): Promise<Recipe[]> {
   const parsed = (await generateJson({
     contents: [{ text: buildRecipesPrompt(ingredients) }],
     schema: RECIPES_SCHEMA,
@@ -588,6 +663,7 @@ export async function suggestRecipesFromIngredients(ingredients: string[]): Prom
     // Un punto mas de razonamiento que en el paso 1: aqui hay que combinar
     // ingredientes y evitar recetas imposibles.
     thinkingLevel: ThinkingLevel.MEDIUM,
+    deadline: options.deadline,
   })) as { recipes?: unknown };
 
   return normalizeRecipes(parsed?.recipes, ingredients);

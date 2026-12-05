@@ -5,7 +5,7 @@ import ImageUploader from '@/components/ImageUploader';
 import RecipeCard from '@/components/RecipeCard';
 import { analyzeFridgeImage } from './actions';
 import { isSupabaseConfigured, uploadImageToStorage } from '@/lib/supabaseClient';
-import type { NeveraStatus, Recipe } from '@/lib/types';
+import type { AnalyzeResult, NeveraStatus, Recipe } from '@/lib/types';
 
 /**
  * ===========================================================================
@@ -26,6 +26,42 @@ import type { NeveraStatus, Recipe } from '@/lib/types';
  * cliente, pero hoy anadir esa frontera no aporta nada.
  * ===========================================================================
  */
+
+/**
+ * Tope de espera en el NAVEGADOR (ms). Es la ultima red de seguridad del embudo:
+ *  - 20 s por intento a Gemini (lib/gemini.ts)
+ *  - 45 s de presupuesto total en el servidor (app/actions.ts)
+ *  - 60 s de `maxDuration` en Vercel (app/layout.tsx)
+ *  - 75 s aqui
+ * Si ni el servidor ni Vercel llegan a contestar (red muda, funcion congelada),
+ * la promesa no se resolveria NUNCA y la ruleta giraria para siempre. Con este
+ * tope siempre acabamos en un estado con boton: recetas o error reintentable.
+ */
+const ANALYZE_TIMEOUT_MS = 75_000;
+
+/** Llama a la Server Action poniendo un tope de tiempo a la espera. */
+async function analyzeWithTimeout(imageUrl: string): Promise<AnalyzeResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      analyzeFridgeImage(imageUrl),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error('La IA ha tardado demasiado en responder. Intentalo de nuevo en un momento.'),
+            ),
+          ANALYZE_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    // Si gano la Server Action, apagamos el temporizador para no dejar basura.
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export default function HomePage() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -34,6 +70,9 @@ export default function HomePage() {
   const [ingredients, setIngredients] = useState<string[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  // Segundos que lleva pensando Gemini. Se muestran en el aviso de carga para
+  // que la espera se entienda y no parezca que la app se ha quedado colgada.
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   // Guardamos la ultima object URL creada para revocarla y evitar fugas de
   // memoria (cada foto en alta resolucion puede ocupar varios MB).
@@ -44,6 +83,21 @@ export default function HomePage() {
       if (previewRef.current) URL.revokeObjectURL(previewRef.current);
     };
   }, []);
+
+  // Cronometro del paso "analizando": se reinicia solo al cambiar de estado.
+  useEffect(() => {
+    if (status !== 'analyzing') {
+      setElapsedSeconds(0);
+      return;
+    }
+
+    const startedAt = Date.now();
+    const intervalId = setInterval(() => {
+      setElapsedSeconds(Math.round((Date.now() - startedAt) / 1000));
+    }, 1000);
+
+    return () => clearInterval(intervalId);
+  }, [status]);
 
   const isBusy = status === 'uploading' || status === 'analyzing';
   // Si falta configuracion, mostramos el aviso y no dejamos gastar llamadas.
@@ -100,7 +154,7 @@ export default function HomePage() {
       setImageUrl(publicUrl);
 
       setStatus('analyzing');
-      const result = await analyzeFridgeImage(publicUrl);
+      const result = await analyzeWithTimeout(publicUrl);
 
       if (!result.ok) {
         setError(result.error);
@@ -178,7 +232,8 @@ export default function HomePage() {
             <p className="text-sm text-stone-600">
               {status === 'uploading'
                 ? 'Subiendo tu foto…'
-                : 'Mirando dentro de tu nevera y pensando recetas… (unos segundos)'}
+                : /* Math.max evita el feo "(0 s)" en el primer segundo. */
+                  `Mirando dentro de tu nevera y pensando recetas… (${Math.max(elapsedSeconds, 1)} s)`}
             </p>
           </div>
         ) : null}

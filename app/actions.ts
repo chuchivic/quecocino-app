@@ -27,6 +27,20 @@ import type { AnalyzeResult } from '@/lib/types';
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 /**
+ * Presupuesto total (ms) para analizar una foto: descarga + Gemini #1 + Gemini #2.
+ *
+ * POR QUE EXISTE: Vercel corta la funcion al llegar a `maxDuration` (60 s, ver
+ * app/layout.tsx). Si nos pasamos, el navegador no recibe NADA y la UI se queda
+ * "pillada" con la ruleta. Con este presupuesto el servidor se corta a si mismo
+ * ANTES de que lo mate la plataforma y devuelve un error en castellano.
+ *
+ * 45 s deja 15 s de margen para el arranque en frio, la descarga de la imagen y
+ * el propio corte. Dentro de ese presupuesto, cada llamada a Gemini se lleva
+ * como maximo 20 s por intento (ver lib/gemini.ts).
+ */
+const ANALYSIS_BUDGET_MS = 45_000;
+
+/**
  * MIME permitidos. Gemini soporta estos formatos; enviarle otra cosa
  * (pdf, svg...) solo produce errores confusos.
  */
@@ -114,14 +128,24 @@ function toFriendlyMessage(error: unknown): string {
   if (/API_KEY|api key|unauthorized|permission|403/i.test(message)) {
     return 'La clave de Gemini no es valida o no tiene permisos. Revisa GEMINI_API_KEY.';
   }
+  // 503 = modelo saturado (lo mas habitual en la capa gratuita). Lo ponemos
+  // ANTES que la cuota porque el mensaje de Google dice "high demand", no 429.
+  if (/503|UNAVAILABLE|high demand|overloaded|saturad/i.test(message)) {
+    return (
+      'Gemini esta saturado ahora mismo (es gratis, asi que a veces no da abasto). ' +
+      'Espera unos segundos y vuelve a intentarlo.'
+    );
+  }
   if (/quota|429|rate limit|resource_exhausted/i.test(message)) {
     return 'Hemos alcanzado el limite gratuito de Gemini. Espera un momento y vuelve a intentarlo.';
   }
   if (/SAFETY|blocked|finish_reason/i.test(message)) {
     return 'La imagen no se pudo analizar por las politicas de seguridad del modelo. Prueba con otra foto.';
   }
-  if (/timeout|ETIMEDOUT|aborted|network/i.test(message)) {
-    return 'La conexion ha tardado demasiado. Comprueba tu red e intentalo de nuevo.';
+  // `tardando demasiado` es nuestro propio TIMEOUT_MESSAGE (lib/gemini.ts),
+  // que salta cuando se agota el presupuesto de tiempo del analisis.
+  if (/timeout|timed out|ETIMEDOUT|aborted|tardando demasiado|network/i.test(message)) {
+    return 'La IA ha tardado demasiado en responder. Intentalo de nuevo en un momento.';
   }
   if (/fetch failed|ENOTFOUND/i.test(message)) {
     return 'No pudimos contactar con el servicio de IA. Intentalo de nuevo en unos segundos.';
@@ -137,6 +161,9 @@ function toFriendlyMessage(error: unknown): string {
  * `ok`, para que la UI pueda pintar un estado de error amable.
  */
 export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResult> {
+  // Reloj del analisis. Se arranca ANTES de la descarga porque todo cuenta.
+  const deadline = Date.now() + ANALYSIS_BUDGET_MS;
+
   try {
     const trustedUrl = assertTrustedImageUrl(imageUrl);
 
@@ -144,7 +171,7 @@ export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResul
     const image = await downloadImageAsBase64(trustedUrl);
 
     // 2) Gemini #1: "que comida hay aqui" (vision -> lista de ingredientes).
-    const ingredients = await extractIngredientsFromImage(image);
+    const ingredients = await extractIngredientsFromImage(image, { deadline });
 
     if (ingredients.length === 0) {
       return {
@@ -155,8 +182,9 @@ export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResul
       };
     }
 
-    // 3) Gemini #2: "que cocino con esto" (lista -> recetas).
-    const recipes = await suggestRecipesFromIngredients(ingredients);
+    // 3) Gemini #2: "que cocino con esto" (lista -> recetas). Hereda el mismo
+    //    `deadline`, asi que solo puede gastar el tiempo que sobro del paso 2.
+    const recipes = await suggestRecipesFromIngredients(ingredients, { deadline });
 
     if (recipes.length === 0) {
       return {

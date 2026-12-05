@@ -4,6 +4,22 @@ import './globals.css';
 import ServiceWorkerRegister from '@/components/ServiceWorkerRegister';
 
 /**
+ * Tiempo maximo (segundos) que puede vivir una funcion de este segmento.
+ *
+ * POR QUE AQUI Y CON 60: la Server Action hace DOS llamadas a Gemini (vision +
+ * recetas) y en la capa gratuita a veces hay que reintentar con el modelo de
+ * respaldo. El limite por defecto depende del plan (en Hobby sin Fluid Compute
+ * han llegado a ser 10 s), y cuando la funcion muere a media faena el navegador
+ * no recibe respuesta: la UI se queda "pillada" en "Mirando dentro de tu
+ * nevera...". 60 s da aire de sobra, encaja con el presupuesto interno del
+ * servidor (45 s, ver app/actions.ts) y no dispara el coste de nada.
+ *
+ * Va en el layout porque es un Server Component: la configuracion de segmento
+ * solo se puede exportar desde ahi (page.tsx es 'use client').
+ */
+export const maxDuration = 60;
+
+/**
  * Metadata global (SEO + PWA).
  * En Next 15, `themeColor` y el resto de cosas del viewport van en el export
  * `viewport` para evitar warnings de deprecacion.

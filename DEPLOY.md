@@ -223,7 +223,9 @@ sirve para validar la idea sin cuenta en ningún sitio.
 | La app carga pero al subir dice que falta configuración de Supabase | `NEXT_PUBLIC_*` vacías **en el build** | Añádelas y haz *Redeploy* (no basta guardar) |
 | `new row violates row-level security policy` solo en producción | El bucket de producción no tiene la policy de INSERT | Ejecuta `supabase/storage-policies.sql` en ese proyecto |
 | La cámara no se abre en el móvil | Estás entrando por `http://` o por la IP de la LAN | Usa la URL `https://…vercel.app` |
-| `504 Gateway Timeout` al analizar | La región de funciones está lejos o Gemini tarda | Cambia *Function Region* a `fra1`/`cdg1`; si persiste, sube el tiempo en *Settings → Functions* |
+| `504 Gateway Timeout` al analizar | La región de funciones está lejos o Gemini tarda | Cambia *Function Region* a `fra1`/`cdg1`; el tiempo de la función ya está subido a 60 s en `app/layout.tsx` (`maxDuration`) |
+| Se queda en «Mirando dentro de tu nevera…» y no termina nunca | La función moría por el `maxDuration` por defecto (10 s) antes de que Gemini respondiera | Ya corregido en el código: 60 s en `app/layout.tsx`, presupuesto de 45 s en `app/actions.ts` y 20 s por intento en `lib/gemini.ts`. Si aún así pasa, mira *Logs* y revisa la *Function Region* |
+| Log `503 UNAVAILABLE ... high demand` seguido de `Reintentando con gemini-3.5-flash-lite` | El modelo gratuito está saturado un momento (normal en Free tier) | Nada que hacer: es el respaldo automático. Si el respaldo también falla, la UI muestra «Gemini está saturado» y basta reintentar |
 | `429` de Gemini | Cuota gratuita por minuto agotada | Espera un minuto o activa facturación |
 | Las fotos se acumulan y crece el uso de Storage | El cron de limpieza no está corriendo | Revisa la pestaña *Actions* y los secrets (§7) |
 | `npm ci` falla en Actions | `package-lock.json` no coincide con `package.json` | Ejecuta `npm install` en local y haz commit del lock |
@@ -297,6 +299,16 @@ Detalles que evitan errores de copia:
    > gratuita se cuenta **por modelo**, así que el reintento suele salvar la
    > petición; en los logs de Vercel verás
    > `[gemini] gemini-4-hydrogen fallo (...). Reintentando con gemini-3.5-flash-lite...`.
+   >
+   > **Tiempos (no lo toques salvo que sepas lo que haces).** El SDK de Google
+   > reintenta 5 veces por su cuenta ante `429`/`5xx` (backoff de 1 s, 2 s, 4 s,
+   > 8 s…). Eso, sumado a nuestro respaldo, hacía que la función de Vercel se
+   > quedara sin tiempo y la web pareciera colgada. Ahora el SDK va con
+   > `retryOptions.attempts: 1` y `httpOptions.timeout: 20 s` por intento; el
+   > servidor se pone un presupuesto de 45 s para las dos llamadas
+   > (`app/actions.ts`) y Vercel corta a los 60 s (`maxDuration` en
+   > `app/layout.tsx`). Si algo falla, el usuario ve un error en castellano y
+   > puede reintentar: nunca una ruleta infinita.
 4. En esa misma página ves el plan: si dice **Free tier**, tienes cuota gratuita
    con límite por minuto y por día. Un `429` al probar significa «espera un minuto».
 5. Si algún día se filtra: *Delete* la clave y crea otra (en Vercel, actualiza la
