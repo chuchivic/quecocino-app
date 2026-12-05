@@ -2,23 +2,11 @@
 const nextConfig = {
   reactStrictMode: true,
 
-  // Las imagenes del MVP se muestran con <img> (mas simple), pero dejamos
-  // preparado next/image para el futuro: solo hace falta permitir el host
-  // de Supabase Storage como origen remoto.
-  images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '*.supabase.co',
-        pathname: '/storage/v1/object/public/**',
-      },
-    ],
-  },
-
-  // Por defecto las Server Actions aceptan payloads de 1 MB. En este MVP la
-  // imagen NO viaja dentro de la Server Action (se sube a Supabase desde el
-  // navegador y a la accion solo le pasamos la URL), pero subimos el limite
-  // por si mas adelante se quiere enviar la imagen directamente.
+  // Por defecto las Server Actions aceptan payloads de 1 MB. Aqui la foto SI
+  // viaja dentro de la Server Action (en base64, ya reducida por el navegador),
+  // y base64 infla un 33 %: con 4 MB de cuerpo caben imagenes de hasta ~2,8 MB
+  // (ver MAX_IMAGE_BYTES en lib/types.ts). Ojo: Vercel limita el cuerpo de una
+  // funcion a 4,5 MB, asi que subir mas este valor no serviria en produccion.
   experimental: {
     serverActions: {
       bodySizeLimit: '4mb',

@@ -1,4 +1,4 @@
-# Desplegar QuéCocino gratis (Vercel + Supabase + Gemini)
+# Desplegar QuéCocino gratis (Vercel + Gemini)
 
 Guía corta, en orden, con una comprobación al final de cada bloque. Tiempo total
 la primera vez: **20-30 minutos**, y el coste es **0 €** (planes gratuitos).
@@ -10,11 +10,9 @@ la primera vez: **20-30 minutos**, y el coste es **0 €** (planes gratuitos).
 
 ## 0. Antes de empezar
 
-> ¿No sabes de dónde sacar la URL, las claves o el bucket? → **Anexo A**.
+> ¿No sabes de dónde sacar la API key? → **Anexo A**.
 > ¿Ya tienes el proyecto en Vercel y quieres que se actualice con cada push? → **Anexo B**.
 
-- [ ] Proyecto en [Supabase](https://supabase.com) con el bucket `nevera-images`
-      (público, límite 8 MB) y `supabase/storage-policies.sql` ejecutado → README §3.3
 - [ ] API key de [Google AI Studio](https://aistudio.google.com/app/apikey)
 - [ ] Cuenta en [GitHub](https://github.com) y en [Vercel](https://vercel.com) (plan **Hobby**)
 - [ ] `npm run dev` funciona con una foto real
@@ -60,22 +58,21 @@ git push -u origin main
 
 ## 3. Variables de entorno (5 min)
 
-*Settings → Environment Variables* → crea **tres**, marcando los tres entornos
+*Settings → Environment Variables* → crea **una**, marcando los tres entornos
 (**Production**, **Preview**, **Development**):
 
 | Nombre | Valor | ¿Sensible? |
 | --- | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | `https://tu-proyecto.supabase.co` | no |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | `eyJhbGciOi...` (anon public) | no |
 | `GEMINI_API_KEY` | `AIza...` | **sí** (marca *Sensitive*) |
 
 Tres avisos que ahorran disgustos:
 
 - **`GEMINI_API_KEY` va sin `NEXT_PUBLIC_`.** Con el prefijo acabaría dentro del
   JavaScript que descarga el navegador y cualquiera podría gastar tu cuota.
-- **No pongas `SUPABASE_SERVICE_ROLE_KEY`** en Vercel. La app no la usa: solo la
-  necesita `npm run cleanup` en tu máquina o en GitHub Actions (§7).
-- Las variables `NEXT_PUBLIC_*` se **inyectan en tiempo de build**. Si las cambias,
+- **Si te quedan variables viejas de Supabase**, bórralas
+  (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+  `SUPABASE_SERVICE_ROLE_KEY`). La app ya no las lee y solo confunden.
+- Las variables de entorno se **inyectan en tiempo de build**: si cambias una,
   hay que hacer *Deployments → ⋯ → Redeploy*, no basta con guardar.
 - **`GEMINI_MODEL` es opcional**: si no la creas, la app usa
   `gemini-4-hydrogen`, que ya está en la **capa gratuita** de Google (no hay
@@ -96,17 +93,17 @@ Tres avisos que ahorran disgustos:
    `https://quecocino-app.vercel.app` con **HTTPS automático** (imprescindible: sin
    HTTPS el navegador no deja usar la cámara ni instalar la PWA).
 2. *Settings → Functions → **Function Region***: cambia la región por defecto
-   (`Washington, D.C. — iad1`) por **`Frankfurt (fra1)`** o **`Paris (cdg1)`**, la
-   misma que elegiste para el proyecto de Supabase. Si no, cada análisis hace dos
-   viajes transatlánticos (descarga de la foto + 2 llamadas a Gemini).
+   (`Washington, D.C. — iad1`) por **`Frankfurt (fra1)`** o **`Paris (cdg1)`**.
+   Si no, cada análisis cruza el Atlántico dos veces (ida de la foto + 2 llamadas
+   a Gemini).
 3. *Settings → General → **Node.js Version***: pon **22.x**. El SDK de Gemini
    (`@google/genai` 3.x) declara `engines: node >=22`; con Node 20 la instalación
    avisa (`EBADENGINE`) y el análisis puede fallar en producción.
 4. Opcional: *Settings → Domains* para usar un dominio propio (de pago, ~10 €/año).
    Con el subdominio `*.vercel.app` la app funciona igual.
 
-✅ **Comprobación:** la URL de producción responde y no muestra el error de
-configuración de Supabase.
+✅ **Comprobación:** la URL de producción responde y el análisis de una foto
+funciona sin errores de configuración.
 
 ---
 
@@ -115,10 +112,11 @@ configuración de Supabase.
 - [ ] `https://TU-APP.vercel.app/` carga con el título «QuéCocino»
 - [ ] `/manifest.json` devuelve 200 y `/sw.js` devuelve 200
 - [ ] DevTools → *Application → Manifest*: nombre, `theme-color` e iconos 192/512
-- [ ] Subir una foto → aparecen ingredientes y 3 recetas
-- [ ] Supabase → *Storage → nevera-images*: la foto está ahí
+- [ ] Una foto → ingredientes + 3 recetas con "te falta" y "para realzar"
+- [ ] DevTools → *Network*: la petición de la Server Action pesa menos de 1 MB
+- [ ] Recargar conserva las recetas y **no** guarda ninguna imagen
+      (*Application → Local Storage* solo muestra `quecocino:last-result:v1`)
 - [ ] En el móvil: «Añadir a pantalla de inicio» y la cámara se abre directamente
-- [ ] `npm run cleanup:dry` en local lista esa foto (con la `service_role`)
 
 ---
 
@@ -127,57 +125,32 @@ configuración de Supabase.
 | Servicio | Plan | Coste | Límite que te afecta |
 | --- | --- | --- | --- |
 | Vercel | Hobby | 0 € | ~100 GB de transferencia/mes; **uso personal no comercial** |
-| Supabase | Free | 0 € | ~1 GB de Storage y unos GB de egress/mes |
-| Gemini 2.0 Flash | Free tier | 0 € | cuota por minuto y por día (`429` si te pasas) |
-| GitHub | Free | 0 € | Actions: 2000 min/mes en repos privados, gratis en públicos |
+| Gemini `gemini-4-hydrogen` | Free tier | 0 € | cuota por minuto y por día (`429` si te pasas) |
 
 Qué te haría pagar:
 
-- **Fotos acumuladas** → con `npm run cleanup` (7 días) no llegas nunca a 1 GB.
 - **Mucho tráfico** (>100 GB/mes) → Vercel Pro (20 $/mes) o mover a Cloudflare.
 - **Uso comercial** → los términos de Vercel Hobby piden plan Pro si facturas.
-- **Cuota de Gemini** → activar facturación en AI Studio (2.0 Flash cuesta
-  céntimos por miles de peticiones).
+- **Cuota de Gemini** → activar facturación en AI Studio (céntimos por miles de
+  peticiones). Mientras el proyecto siga en *Free tier* no hay factura.
+
+Lo que **ya no** cuesta nada porque no existe: no hay bucket, ni base de datos,
+ni cron que limpie fotos.
 
 ---
 
-## 7. Limpieza automática de fotos (gratis, fuera de Vercel)
+## 7. Almacenamiento: no hay nada que limpiar
 
-El bucket es público (README §5), así que las fotos deben caducar. `npm run cleanup`
-necesita la `service_role`, que **no** queremos en Vercel: el sitio natural es
-GitHub Actions (cron diario).
+La foto no se guarda en ningún sitio, así que **no hay bucket, ni cron, ni
+secretos de limpieza**. Este apartado existe solo para dejar constancia de que
+se quitó a propósito: antes había un `npm run cleanup` + un workflow de GitHub
+Actions que borraba fotos viejas de Supabase Storage (`NEVERA_MAX_AGE_DAYS`).
 
-**Ya viene incluido** en el repo: `.github/workflows/cleanup.yml` (es este mismo):
+Si en tu GitHub quedan los secretos `NEVERA_SUPABASE_URL` /
+`NEVERA_SERVICE_ROLE_KEY`, bórralos: ya no los usa nada.
 
-```yaml
-name: cleanup-quecocino-app
-on:
-  schedule:
-    - cron: '0 4 * * *'   # 04:00 UTC todos los días
-  workflow_dispatch: {}    # también a mano desde la pestaña Actions
-jobs:
-  cleanup:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
-      - run: npm run cleanup
-        env:
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEVERA_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.NEVERA_SERVICE_ROLE_KEY }}
-          NEVERA_MAX_AGE_DAYS: '7'
-```
-
-1. En GitHub: *Settings → Secrets and variables → Actions → New repository secret*
-   → crea `NEVERA_SUPABASE_URL` y `NEVERA_SERVICE_ROLE_KEY`.
-2. Lánzalo una vez a mano (*Actions → cleanup-quecocino-app → Run workflow*) y comprueba
-   que dice «Objetos en el bucket: N | a borrar: 0».
-
-✅ **Comprobación:** el run termina en verde y el bucket sigue cuadrando.
+✅ **Comprobación:** en *Actions* no aparece ningún workflow de limpieza y el
+repo no tiene carpeta `supabase/`.
 
 ---
 
@@ -220,54 +193,22 @@ sirve para validar la idea sin cuenta en ningún sitio.
 
 | Síntoma | Causa | Solución |
 | --- | --- | --- |
-| La app carga pero al subir dice que falta configuración de Supabase | `NEXT_PUBLIC_*` vacías **en el build** | Añádelas y haz *Redeploy* (no basta guardar) |
-| `new row violates row-level security policy` solo en producción | El bucket de producción no tiene la policy de INSERT | Ejecuta `supabase/storage-policies.sql` en ese proyecto |
+| La app carga pero al generar dice que falta `GEMINI_API_KEY` | La variable no está en el entorno de ese deployment | Añádela en *Settings → Environment Variables* y haz *Redeploy* |
+| `La foto es demasiado grande` | HEIC grande que el navegador no pudo reducir (payload > 4 MB) | Haz la foto en JPG: el límite es del cuerpo de la Server Action, no de la app |
 | La cámara no se abre en el móvil | Estás entrando por `http://` o por la IP de la LAN | Usa la URL `https://…vercel.app` |
 | `504 Gateway Timeout` al analizar | La región de funciones está lejos o Gemini tarda | Cambia *Function Region* a `fra1`/`cdg1`; el tiempo de la función ya está subido a 60 s en `app/layout.tsx` (`maxDuration`) |
-| Se queda en «Analizando ingredientes…» y no termina nunca | La función moría por el `maxDuration` por defecto (10 s) antes de que Gemini respondiera | Ya corregido en el código: 60 s en `app/layout.tsx`, presupuesto de 45 s en `app/actions.ts` y 20 s por intento en `lib/gemini.ts`. Si aún así pasa, mira *Logs* y revisa la *Function Region* |
+| Se queda en «Analizando tu foto…» y no termina nunca | La función moría por el `maxDuration` por defecto (10 s) antes de que Gemini respondiera | Ya corregido en el código: 60 s en `app/layout.tsx`, presupuesto de 45 s en `app/actions.ts` y 20 s por intento en `lib/gemini.ts`. Si aún así pasa, mira *Logs* y revisa la *Function Region* |
 | Log `503 UNAVAILABLE ... high demand` seguido de `Reintentando con gemini-3.5-flash-lite` | El modelo gratuito está saturado un momento (normal en Free tier) | Nada que hacer: es el respaldo automático. Si el respaldo también falla, la UI muestra «Gemini está saturado» y basta reintentar |
 | `429` de Gemini | Cuota gratuita por minuto agotada | Espera un minuto o activa facturación |
-| Las fotos se acumulan y crece el uso de Storage | El cron de limpieza no está corriendo | Revisa la pestaña *Actions* y los secrets (§7) |
-| `npm ci` falla en Actions | `package-lock.json` no coincide con `package.json` | Ejecuta `npm install` en local y haz commit del lock |
-| Cambio una `NEXT_PUBLIC_*` y no surte efecto | Se inlinean en build | *Deployments → ⋯ → Redeploy* |
+| El build falla con `npm ci` | `package-lock.json` no coincide con `package.json` | Ejecuta `npm install` en local y haz commit del lock |
+| Cambio una variable de entorno y no surte efecto | Vercel sigue usando la del deployment anterior | *Deployments → ⋯ → Redeploy* |
+| Al recargar aparecen recetas de antes | Están en `localStorage` del usuario (a propósito) | "Nueva foto" las borra; en el servidor no hay nada guardado |
 
 ---
 
-## Anexo A — De dónde saco cada dato
+## Anexo A — De dónde saco los datos
 
-### A.1 Supabase: los tres valores
-
-Entra en [supabase.com/dashboard](https://supabase.com/dashboard) y abre tu proyecto.
-
-| Dato | Ruta exacta | Va en |
-| --- | --- | --- |
-| **Project URL** | ⚙ *Project Settings* → **Data API** → «Project URL» | `NEXT_PUBLIC_SUPABASE_URL` |
-| **anon public key** | ⚙ *Project Settings* → **API Keys** → pestaña *Legacy API keys* → fila `anon` `public` | `NEXT_PUBLIC_SUPABASE_ANON_KEY` |
-| **service_role key** | misma página → fila `service_role` `secret` → *Reveal* | solo `npm run cleanup` (**nunca** en Vercel) |
-
-Detalles que evitan errores de copia:
-
-- La URL siempre tiene la forma `https://<project-ref>.supabase.co`, **sin barra final**
-  y sin `/rest/v1`. El `<project-ref>` son los ~20 caracteres del subdominio.
-- La `anon` es un JWT de ~200 caracteres que empieza por `eyJ`. Cópiala **entera**,
-  sin comillas ni espacios. Es **pública** por diseño: acaba en el JavaScript del
-  navegador y la seguridad real la dan las policies del bucket.
-- Si tu panel solo muestra las claves nuevas (`sb_publishable_…` / `sb_secret_…`),
-  busca la pestaña *Legacy API keys*: este proyecto está probado con la **anon
-  legacy** (`eyJ…`), que es la que espera `@supabase/supabase-js` 2.x.
-- La `service_role` se salta todas las policies. No la pegues en Vercel, no la
-  compartas y no la uses en el navegador.
-
-### A.2 Supabase: bucket y policy (si aún no están)
-
-1. *Storage* → **New bucket** → **Name:** `nevera-images` → **Public bucket:** ✅ →
-   *File size limit:* 8 MB → *Save*.
-2. *SQL Editor* → **New query** → pega el contenido de
-   [`supabase/storage-policies.sql`](./supabase/storage-policies.sql) → **Run**.
-3. Comprobación: *Storage → nevera-images → Policies* debe mostrar **una** policy
-   `INSERT` para el rol `anon` (y ninguna de `SELECT`: es a propósito, README §5).
-
-### A.3 Gemini: la API key
+### A.1 Gemini: la API key
 
 1. Abre [aistudio.google.com/apikey](https://aistudio.google.com/apikey) con la
    cuenta de Google que vayas a usar (no la cambies después: las claves son por
@@ -376,8 +317,7 @@ git push
 
 - **`.env.local` nunca va al repo.** Las variables viven solo en Vercel (§3).
 - Cambiar una variable de entorno **no** redespliega: *Deployments → ⋯ → Redeploy*.
-- El cron de limpieza (`.github/workflows/cleanup.yml`) necesita los dos secrets de
-  GitHub (§7); sin ellos el run sale en rojo (no afecta a la web).
+- Ya no hay cron de limpieza: como la foto no se guarda, no hay nada que borrar (§7).
 - Vercel construye desde cero en cada push: si añades una dependencia, sube también
   `package-lock.json` (`npm install` lo actualiza).
 

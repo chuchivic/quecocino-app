@@ -9,13 +9,10 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "cleanup": "node scripts/cleanup-storage.mjs",
-    "cleanup:dry": "node scripts/cleanup-storage.mjs --dry-run",
     "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-icons.ps1"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
-    "@supabase/supabase-js": "^2.47.10",
     "next": "^15.1.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

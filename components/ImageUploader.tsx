@@ -12,10 +12,13 @@ import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
  *    abriria SIEMPRE la camara y no dejaria elegir de la galeria.
  *  - Aceptamos HEIC/HEIF porque es el formato por defecto del iPhone. Nota:
  *    el navegador no siempre puede PREVISUALIZAR un HEIC; en ese caso la
- *    vista previa puede salir en blanco, pero la subida y el analisis
- *    funcionan igual (Gemini soporta HEIC).
- *  - Validamos tipo y tamano en el cliente para dar feedback inmediato y
- *    ahorrar una subida inutil (el servidor vuelve a validar: no nos fiamos).
+ *    vista previa puede salir en blanco, pero el analisis funciona igual
+ *    (lib/imageCompress lo re-codifica a JPEG cuando el navegador si sabe
+ *    decodificarlo, y si no lo manda tal cual: Gemini entiende HEIC).
+ *  - Validamos tipo y tamano en el cliente para dar feedback inmediato antes
+ *    de procesar nada (el servidor vuelve a validar los bytes: no nos fiamos).
+ *  - Aqui NO se sube nada: solo se valida y se avisa al padre. La foto se
+ *    reduce en memoria (canvas) y se envia una sola vez al servidor.
  */
 const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -46,7 +49,7 @@ export default function ImageUploader({
       return;
     }
     if (file.size > MAX_BYTES) {
-      onError('La imagen pesa mas de 8 MB. Prueba con una foto mas ligera.');
+      onError('La imagen pesa más de 8 MB. Prueba con una foto más ligera.');
       return;
     }
 
@@ -172,7 +175,7 @@ export default function ImageUploader({
               disabled={disabled}
               className="rounded-xl bg-stone-900 px-5 py-3 text-sm font-semibold text-white transition active:scale-[0.99] disabled:opacity-50"
             >
-              Elegir de la galeria
+              Elegir de la galería
             </button>
             <button
               type="button"

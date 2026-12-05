@@ -1,11 +1,11 @@
 'use server';
 
 import { extractIngredientsFromImage, suggestRecipesFromIngredients } from '@/lib/gemini';
-import type { AnalyzeResult } from '@/lib/types';
+import { MAX_IMAGE_BYTES, type AnalyzeResult, type ImagePayload } from '@/lib/types';
 
 /**
  * ===========================================================================
- *  app/actions.ts - Server Action "analizar foto de ingredientes"
+ *  app/actions.ts - Server Action "analiza mi foto y dime que cocino"
  * ===========================================================================
  * POR QUE UNA SERVER ACTION Y NO UNA API ROUTE:
  *  - El cliente la importa y la llama como una funcion async normal, sin
@@ -13,131 +13,139 @@ import type { AnalyzeResult } from '@/lib/types';
  *  - Se ejecuta SIEMPRE en el servidor: aqui vive GEMINI_API_KEY, que jamas
  *    debe viajar al navegador.
  *  - Next.js le aplica proteccion de origen/CSRF por defecto.
+ *  - Acepta un cuerpo de hasta 4 MB (next.config.js), que es justo lo que
+ *    necesitamos para llevar la foto en base64.
  * Si algun dia hay que consumirla desde fuera (app nativa), basta envolverla
  * en un route handler que llame a esta misma funcion.
  *
- * FLUJO COMPLETO (sin cambios; solo se amplio el alcance de la foto: vale
- * cualquier foto de ingredientes, no solo el interior de una nevera):
- *   navegador --(sube foto)--> Supabase Storage --> URL publica
- *   navegador --(analyzeFridgeImage(url))--> esta accion --> Gemini x2
- *   esta accion --(AnalyzeResult)--> navegador --> tarjetas de recetas
+ * FLUJO COMPLETO (sin almacenamiento intermedio):
+ *   navegador --(reduce a JPEG 1600 px y quita el EXIF)--> base64
+ *   navegador --(analyzeIngredients({ base64, mimeType }))--> esta accion
+ *   esta accion --(Gemini #1 ingredientes, #2 recetas)--> AnalyzeResult
+ *
+ * LA FOTO NO SE GUARDA EN NINGUN SITIO: ni disco, ni bucket, ni base de datos.
+ * Vive en memoria mientras dura la peticion y se descarta al responder. En el
+ * dispositivo solo se guarda el TEXTO de las recetas (lib/history.ts), nunca
+ * la imagen.
+ *
+ * PRIVACIDAD, DICHO SIN TRAMPAS: "no se guarda" no significa "no sale del
+ * movil". La foto SI viaja a Google Gemini para poder leerla; lo que no hay
+ * es una copia nuestra en ningun sitio.
  * ===========================================================================
  */
 
-/** Tope duro del lado servidor: 8 MB por imagen (igual que en el cliente). */
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-
 /**
- * Presupuesto total (ms) para analizar una foto: descarga + Gemini #1 + Gemini #2.
+ * Presupuesto total (ms) para analizar una foto: Gemini #1 + Gemini #2.
  *
  * POR QUE EXISTE: Vercel corta la funcion al llegar a `maxDuration` (60 s, ver
  * app/layout.tsx). Si nos pasamos, el navegador no recibe NADA y la UI se queda
  * "pillada" con la ruleta. Con este presupuesto el servidor se corta a si mismo
  * ANTES de que lo mate la plataforma y devuelve un error en castellano.
  *
- * 45 s deja 15 s de margen para el arranque en frio, la descarga de la imagen y
- * el propio corte. Dentro de ese presupuesto, cada llamada a Gemini se lleva
- * como maximo 20 s por intento (ver lib/gemini.ts).
+ * 45 s deja 15 s de margen para el arranque en frio y el propio corte. Dentro
+ * de ese presupuesto, cada llamada a Gemini se lleva como maximo 20 s por
+ * intento (ver lib/gemini.ts).
  */
 const ANALYSIS_BUDGET_MS = 45_000;
 
 /**
- * MIME permitidos. Gemini soporta estos formatos; enviarle otra cosa
- * (pdf, svg...) solo produce errores confusos.
+ * Tope de caracteres base64 aceptados (~4/3 de `MAX_IMAGE_BYTES`, con holgura
+ * para el padding). Se comprueba ANTES de decodificar: asi una peticion
+ * manipulada no nos hace reservar memoria de mas.
  */
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'image/heic',
-  'image/heif',
-]);
+const MAX_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 64;
 
 /**
- * Validacion de la URL recibida.
+ * Averigua el tipo real leyendo los "magic bytes".
  *
- * POR QUE IMPORTA (SSRF): esta accion hace un fetch de una URL que llega
- * desde el navegador. Sin validar, cualquiera podria pedirnos que
- * descarguemos http://169.254.169.254/... (metadatos de la nube) o cualquier
- * host interno de la red. Exigimos HTTPS + que el host sea el de Supabase.
+ * POR QUE NO NOS FIAMOS DEL `mimeType` QUE MANDA EL NAVEGADOR: lo elige el
+ * cliente (o quien sea que llame a la action) y puede no coincidir con el
+ * contenido. Con esto, un ejecutable renombrado a .jpg se rechaza aqui y no
+ * llega nunca a gastar cuota de Gemini.
  */
-function assertTrustedImageUrl(rawUrl: string): URL {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new Error('La URL de la imagen no es valida.');
+function sniffImageMime(buffer: Buffer): string | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
   }
 
-  if (url.protocol !== 'https:') {
-    throw new Error('La imagen debe servirse por HTTPS.');
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
   }
 
-  const supabaseHost = process.env.NEXT_PUBLIC_SUPABASE_URL
-    ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname
-    : null;
-
-  if (!supabaseHost || url.hostname !== supabaseHost) {
-    throw new Error('La imagen debe estar alojada en el bucket de Supabase del proyecto.');
+  if (
+    buffer.length >= 12 &&
+    buffer.toString('ascii', 0, 4) === 'RIFF' &&
+    buffer.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
   }
 
-  return url;
+  // HEIC/HEIF: caja `ftyp` con marca de Apple o del estandar.
+  if (buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = buffer.toString('ascii', 8, 12);
+    if (/^(heic|heix|hevc|hevx|heim|heis|mif1|msf1|heif)$/.test(brand)) return 'image/heic';
+  }
+
+  return null;
 }
 
 /**
- * Tope para descargar la foto de Storage.
+ * Valida la foto que llega del navegador y la deja lista para Gemini.
  *
- * Sin tope, un Storage lento (o una URL que se queda a medias) deja la action
- * esperando sin limite: otro camino para el "se queda pillada". 10 s es de
- * sobra para un objeto de como mucho 8 MB en el mismo Supabase.
+ * Es la frontera de seguridad del proyecto: la Server Action es publica, asi
+ * que aqui se comprueba TODO (tamano, que sea base64 de verdad y que los bytes
+ * correspondan a una imagen) antes de gastar una sola llamada al modelo.
  */
-const DOWNLOAD_TIMEOUT_MS = 10_000;
-
-/**
- * Descarga la imagen publica y la convierte a base64.
- * Se hace en el servidor para validar tipo y tamano ANTES de gastar una
- * llamada a Gemini, y para no depender de que Gemini descargue la URL.
- */
-async function downloadImageAsBase64(
-  url: URL,
-): Promise<{ base64: string; mimeType: string }> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
-  } catch {
-    // AbortSignal.timeout lanza TimeoutError; cualquier fallo de red cae aqui.
-    throw new Error('No pudimos descargar la foto (tardo demasiado o fallo la red). Intentalo de nuevo.');
+function decodeImagePayload(input: ImagePayload): ImagePayload {
+  const raw = typeof input?.base64 === 'string' ? input.base64.trim() : '';
+  if (!raw) {
+    throw new Error('No hemos recibido la foto. Vuelve a intentarlo.');
   }
 
-  if (!response.ok) {
-    throw new Error(`No pudimos leer la imagen de Storage (HTTP ${response.status}).`);
+  // Tolerancia: si llega con el prefijo `data:image/jpeg;base64,`, lo quitamos.
+  const comma = raw.startsWith('data:') ? raw.indexOf(',') : -1;
+  const base64 = comma === -1 ? raw : raw.slice(comma + 1);
+
+  if (base64.length > MAX_BASE64_CHARS) {
+    throw new Error('La foto es demasiado grande. Prueba con una imagen más ligera.');
   }
 
-  const headerType = (response.headers.get('content-type') ?? '')
-    .split(';')[0]
-    .trim()
-    .toLowerCase();
-
-  if (headerType && !headerType.startsWith('image/')) {
-    throw new Error('El archivo subido no es una imagen.');
+  if (base64.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+    throw new Error('La foto llegó dañada. Vuelve a intentarlo.');
   }
 
-  const mimeType = ALLOWED_MIME_TYPES.has(headerType) ? headerType : 'image/jpeg';
-
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const buffer = Buffer.from(base64, 'base64');
 
   if (buffer.byteLength === 0) {
-    throw new Error('La imagen esta vacia.');
-  }
-  if (buffer.byteLength > MAX_IMAGE_BYTES) {
-    throw new Error('La imagen es demasiado grande (maximo 8 MB).');
+    throw new Error('La foto llegó vacía. Vuelve a intentarlo.');
   }
 
-  return { base64: buffer.toString('base64'), mimeType };
+  if (buffer.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error('La foto es demasiado grande. Prueba con una imagen más ligera.');
+  }
+
+  const declared = (input.mimeType ?? '').split(';')[0].trim().toLowerCase();
+  const sniffed = sniffImageMime(buffer);
+
+  if (!sniffed) {
+    throw new Error('El archivo no es una imagen válida (JPG, PNG, WEBP o HEIC).');
+  }
+
+  // Mandan los bytes; el MIME declarado solo desempata entre variantes del
+  // mismo contenedor (HEIC vs HEIF).
+  const isHeif = sniffed === 'image/heic' && declared === 'image/heif';
+
+  return { base64, mimeType: isHeif ? 'image/heif' : sniffed };
 }
 
 /** Traduce errores tecnicos a mensajes que un humano puede entender. */
@@ -145,83 +153,88 @@ function toFriendlyMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
 
   if (/API_KEY|api key|unauthorized|permission|403/i.test(message)) {
-    return 'La clave de Gemini no es valida o no tiene permisos. Revisa GEMINI_API_KEY.';
+    return 'La clave de Gemini no es válida o no tiene permisos. Revisa GEMINI_API_KEY.';
   }
   // 400 INVALID_ARGUMENT con "Unable to process input image": Gemini ha recibido
   // los bytes pero no ha podido decodificarlos (fotos corruptas o truncadas,
   // recortes de 0 px, formatos que el decodificador no traga). No es un problema
-  // del prompt ni de la cuota, asi que no reintentamos con el modelo de respaldo
-  // (daria el mismo 400): pedimos otra foto y seguimos.
-  if (/INVALID_ARGUMENT|invalid argument|Unable to process input image|invalid image|unsupported image/i.test(message)) {
+  // del prompt ni de la cuota, así que no reintentamos con el modelo de respaldo
+  // (daría el mismo 400): pedimos otra foto y seguimos.
+  if (
+    /INVALID_ARGUMENT|invalid argument|Unable to process input image|invalid image|unsupported image/i.test(
+      message,
+    )
+  ) {
     return (
-      'No he podido leer esta foto (parece incompleta o en un formato que la IA no entiende). ' +
+      'No hemos podido leer esta foto (parece incompleta o en un formato que la IA no entiende). ' +
       'Prueba a hacerla de nuevo o a convertirla a JPG antes de subirla.'
     );
   }
-  // 503 = modelo saturado (lo mas habitual en la capa gratuita). Lo ponemos
+  // 503 = modelo saturado (lo más habitual en la capa gratuita). Lo ponemos
   // ANTES que la cuota porque el mensaje de Google dice "high demand", no 429.
   if (/503|UNAVAILABLE|high demand|overloaded|saturad/i.test(message)) {
     return (
-      'Gemini esta saturado ahora mismo (es gratis, asi que a veces no da abasto). ' +
+      'Gemini está saturado ahora mismo (es gratis, así que a veces no da abasto). ' +
       'Espera unos segundos y vuelve a intentarlo.'
     );
   }
   if (/quota|429|rate limit|resource_exhausted/i.test(message)) {
-    return 'Hemos alcanzado el limite gratuito de Gemini. Espera un momento y vuelve a intentarlo.';
+    return 'Hemos alcanzado el límite gratuito de Gemini. Espera un momento y vuelve a intentarlo.';
   }
   if (/SAFETY|blocked|finish_reason/i.test(message)) {
-    return 'La imagen no se pudo analizar por las politicas de seguridad del modelo. Prueba con otra foto.';
+    return 'No hemos podido analizar la imagen por las políticas de seguridad del modelo. Prueba con otra foto.';
   }
   // `tardando demasiado` es nuestro propio TIMEOUT_MESSAGE (lib/gemini.ts),
-  // que salta cuando se agota el presupuesto de tiempo del analisis.
-  // `DEADLINE_EXCEEDED` / 504 es lo mismo pero dicho por Google: tambien es
+  // que salta cuando se agota el presupuesto de tiempo del análisis.
+  // `DEADLINE_EXCEEDED` / 504 es lo mismo pero dicho por Google: también es
   // "espera y reintenta", no un fallo de la foto.
   if (
     /timeout|timed out|ETIMEDOUT|aborted|tardando demasiado|network|DEADLINE_EXCEEDED|deadline exceeded|504/i.test(
       message,
     )
   ) {
-    return 'La IA ha tardado demasiado en responder. Intentalo de nuevo en un momento.';
+    return 'La IA ha tardado demasiado en responder. Inténtalo de nuevo en un momento.';
   }
   if (/fetch failed|ENOTFOUND/i.test(message)) {
-    return 'No pudimos contactar con el servicio de IA. Intentalo de nuevo en unos segundos.';
+    return 'No hemos podido contactar con el servicio de IA. Inténtalo de nuevo en unos segundos.';
   }
 
   // Si lo que llega es el JSON crudo del proveedor ({"error":{"code":400,...}}),
-  // NO se lo ensenamos al usuario: es ilegible y ademas filtra detalles internos.
+  // NO se lo enseñamos al usuario: es ilegible y además filtra detalles internos.
   // Con los mapeos de arriba ya cubrimos los casos frecuentes; esto es la red.
   if (/^\s*[{[]/.test(message)) {
-    return 'No he podido procesar la respuesta de la IA. Intentalo de nuevo en un momento.';
+    return 'No hemos podido procesar la respuesta de la IA. Inténtalo de nuevo en un momento.';
   }
 
-  // Errores propios ya redactados (assertTrustedImageUrl / downloadImageAsBase64).
+  // Errores propios ya redactados en castellano (decodeImagePayload).
   return message;
 }
 
 /**
- * Punto de entrada: recibe la URL publica de la foto y devuelve ingredientes
- * + recetas. Nunca lanza hacia el cliente: siempre devuelve un objeto con
- * `ok`, para que la UI pueda pintar un estado de error amable.
+ * Punto de entrada: recibe la foto ya preparada y devuelve ingredientes +
+ * recetas. Nunca lanza hacia el cliente: siempre devuelve un objeto con `ok`,
+ * para que la UI pueda pintar un estado de error amable y reintentable.
  */
-export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResult> {
-  // Reloj del analisis. Se arranca ANTES de la descarga porque todo cuenta.
-  const deadline = Date.now() + ANALYSIS_BUDGET_MS;
+export async function analyzeIngredients(image: ImagePayload): Promise<AnalyzeResult> {
+  // Reloj del analisis. Arranca antes de validar porque todo cuenta.
+  const startedAt = Date.now();
+  const deadline = startedAt + ANALYSIS_BUDGET_MS;
 
   try {
-    const trustedUrl = assertTrustedImageUrl(imageUrl);
-
-    // 1) Descargamos la foto una sola vez y la preparamos para Gemini.
-    const image = await downloadImageAsBase64(trustedUrl);
+    // 1) Frontera de seguridad: tipo, tamano y bytes reales.
+    const prepared = decodeImagePayload(image);
 
     // 2) Gemini #1: "que comida hay aqui" (vision -> lista de ingredientes).
-    const ingredients = await extractIngredientsFromImage(image, { deadline });
+    const ingredients = await extractIngredientsFromImage(prepared, { deadline });
 
     if (ingredients.length === 0) {
       // Cortocircuito importante: si no hay ingredientes NO llamamos al prompt
       // de recetas (gastaria cuota para devolver una lista vacia igualmente).
+      console.info('[analyze] sin ingredientes', { ms: Date.now() - startedAt });
       return {
         ok: false,
-        error: 'No he detectado ingredientes en la foto. Prueba con otra donde se vean bien los alimentos.',
+        error:
+          'No hemos detectado ingredientes en la foto. Prueba con otra donde se vean bien los alimentos.',
       };
     }
 
@@ -234,15 +247,24 @@ export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResul
         ok: false,
         error:
           'Hemos visto ingredientes, pero no se nos ocurre ninguna receta coherente con ellos. ' +
-          'Prueba con una foto en la que se vea mas variedad.',
+          'Prueba con una foto en la que se vea más variedad.',
       };
     }
 
-    return { ok: true, imageUrl, ingredients, recipes };
+    // Telemetria minima para los logs de Vercel: sin datos personales, sirve
+    // para vigilar latencia y confirmar que el payload no se dispara.
+    console.info('[analyze] ok', {
+      ms: Date.now() - startedAt,
+      kb: Math.round(((prepared.base64.length * 3) / 4) / 1024),
+      ingredients: ingredients.length,
+      recipes: recipes.length,
+      seasonings: recipes.reduce((total, recipe) => total + recipe.seasonings.length, 0),
+    });
+
+    return { ok: true, ingredients, recipes };
   } catch (error) {
     // Log completo en el servidor (Vercel -> Logs) para poder depurar.
-    console.error('[analyzeFridgeImage] error:', error);
+    console.error('[analyzeIngredients] error:', error);
     return { ok: false, error: toFriendlyMessage(error) };
   }
 }
-

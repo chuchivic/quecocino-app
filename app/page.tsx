@@ -3,27 +3,37 @@
 import { useEffect, useRef, useState } from 'react';
 import ImageUploader from '@/components/ImageUploader';
 import RecipeCard from '@/components/RecipeCard';
-import { analyzeFridgeImage } from './actions';
-import { isSupabaseConfigured, uploadImageToStorage } from '@/lib/supabaseClient';
+import { analyzeIngredients } from './actions';
+import { prepareImageForAnalysis, type PreparedImage } from '@/lib/imageCompress';
+import { clearLastResult, loadLastResult, saveLastResult } from '@/lib/history';
 import type { AnalyzeResult, AppStatus, Recipe } from '@/lib/types';
 
 /**
  * ===========================================================================
  *  app/page.tsx - QuéCocino (single page + onboarding implicito)
  * ===========================================================================
- * Toda la app vive en esta vista. El estado es 100% local (React hooks):
- * no hay auth ni base de datos, asi que al recargar se pierde todo. Es
- * exactamente lo que queremos para validar la idea con usuarios reales.
+ * Toda la app vive en esta vista. El estado es local (React hooks): no hay
+ * auth ni base de datos.
  *
  * Maquina de estados (status):
- *   idle -> uploading -> analyzing -> done
- *                  \-> error (en cualquiera de los dos pasos)
+ *   idle -> preparing -> analyzing -> done
+ *                \-> error (en cualquiera de los dos pasos)
+ *
+ * `preparing` = reduciendo la foto en el movil con canvas (lib/imageCompress).
+ * `analyzing` = esperando a la Server Action (Gemini x2).
+ *
+ * QUE SE GUARDA (y que no):
+ *  - La FOTO no se guarda en ningun sitio: se reduce en memoria, viaja una vez
+ *    al servidor y se descarta. Al recargar desaparece.
+ *  - El TEXTO de las recetas si se guarda, en `localStorage` y solo en este
+ *    dispositivo (lib/history.ts), para no perder la sugerencia al bloquear el
+ *    movil o cerrar la pestana.
  *
  * POR QUE UNA PAGINA 'use client' ENTERA:
- * el flujo depende de File, URL.createObjectURL y del estado del input de
- * archivos, todo exclusivo del navegador. Cuando el MVP crezca, lo natural
- * es mover la cabecera a un Server Component y dejar solo el flujo como
- * cliente, pero hoy anadir esa frontera no aporta nada.
+ * el flujo depende de File, canvas y del estado del input de archivos, todo
+ * exclusivo del navegador. Cuando el MVP crezca, lo natural es mover la
+ * cabecera a un Server Component y dejar solo el flujo como cliente, pero hoy
+ * anadir esa frontera no aporta nada.
  * ===========================================================================
  */
 
@@ -40,30 +50,33 @@ import type { AnalyzeResult, AppStatus, Recipe } from '@/lib/types';
 const ANALYZE_TIMEOUT_MS = 75_000;
 
 /**
- * Segundos tras los que el aviso de carga pasa de "Analizando ingredientes..."
- * a "Buscando recetas...".
+ * Segundos tras los que el aviso de carga pasa de "Analizando tu foto..." a
+ * "Buscando recetas...".
  *
  * POR QUE UN TIEMPO Y NO UN EVENTO REAL: la Server Action hace las DOS llamadas
  * a Gemini (vision -> recetas) dentro de una sola peticion, asi que el
  * navegador no sabe cuando termina la primera. El cambio de texto refleja el
- * orden real de las fases, pero se dispara por reloj: no añade peticiones ni
- * toca el flujo tecnico. Si un dia la accion devuelve las fases por separado,
- * basta con reemplazar esta heuristica por el evento.
+ * orden real de las fases, pero se dispara por reloj. Sin compresion en el
+ * cliente la espera era de 6-7 s; ahora son ~4-5 s, de ahi que el umbral baje.
  */
-const RECIPES_PHASE_AFTER_SECONDS = 6;
+const RECIPES_PHASE_AFTER_SECONDS = 4;
 
 /** Llama a la Server Action poniendo un tope de tiempo a la espera. */
-async function analyzeWithTimeout(imageUrl: string): Promise<AnalyzeResult> {
+async function analyzeWithTimeout(image: PreparedImage): Promise<AnalyzeResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
     return await Promise.race([
-      analyzeFridgeImage(imageUrl),
+      // Solo viajan los dos campos del contrato: los metadatos de la
+      // compresion (bytes, width...) se quedan en el cliente.
+      analyzeIngredients({ base64: image.base64, mimeType: image.mimeType }),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () =>
             reject(
-              new Error('La IA ha tardado demasiado en responder. Intentalo de nuevo en un momento.'),
+              new Error(
+                'La IA ha tardado demasiado en responder. Inténtalo de nuevo en un momento.',
+              ),
             ),
           ANALYZE_TIMEOUT_MS,
         );
@@ -82,7 +95,8 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [ingredients, setIngredients] = useState<string[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  /** true si lo que se ve viene de localStorage y no de un analisis de ahora. */
+  const [restored, setRestored] = useState(false);
   // Segundos que lleva pensando Gemini. Se muestran en el aviso de carga para
   // que la espera se entienda y no parezca que la app se ha quedado colgada.
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -91,10 +105,28 @@ export default function HomePage() {
   // memoria (cada foto en alta resolucion puede ocupar varios MB).
   const previewRef = useRef<string | null>(null);
 
+  // Foto YA comprimida. Se reutiliza al reintentar: recomprimir la misma foto
+  // seria tirar ~200 ms y volver a generar exactamente los mismos bytes.
+  const preparedRef = useRef<PreparedImage | null>(null);
+
   useEffect(() => {
     return () => {
       if (previewRef.current) URL.revokeObjectURL(previewRef.current);
     };
+  }, []);
+
+  // Al montar, recuperamos las ultimas recetas guardadas (solo texto).
+  // Va en un efecto y no en el estado inicial a proposito: `localStorage` no
+  // existe en el servidor y leerlo durante el primer render romperia la
+  // hidratacion.
+  useEffect(() => {
+    const saved = loadLastResult();
+    if (!saved) return;
+
+    setIngredients(saved.ingredients);
+    setRecipes(saved.recipes);
+    setStatus('done');
+    setRestored(true);
   }, []);
 
   // Cronometro del paso "analizando": se reinicia solo al cambiar de estado.
@@ -112,17 +144,14 @@ export default function HomePage() {
     return () => clearInterval(intervalId);
   }, [status]);
 
-  const isBusy = status === 'uploading' || status === 'analyzing';
-  // Si falta configuracion, mostramos el aviso y no dejamos gastar llamadas.
-  const configMissing = !isSupabaseConfigured();
-  const canGenerate = Boolean(file) && !isBusy && !configMissing;
+  const isBusy = status === 'preparing' || status === 'analyzing';
+  const canGenerate = Boolean(file) && !isBusy;
 
-  // Fase visible del aviso de carga (ver RECIPES_PHASE_AFTER_SECONDS). Mientras
-  // se sube la foto o los primeros segundos de analisis tocamos "ingredientes";
-  // despues el texto pasa a "recetas". Los dos textos son las dos mitades
-  // reales del trabajo del servidor.
+  // Fase visible del aviso de carga (ver RECIPES_PHASE_AFTER_SECONDS): mientras
+  // se prepara la foto o durante los primeros segundos tocamos "analizando";
+  // despues el texto pasa a "buscando recetas".
   const loadingPhase: 'ingredients' | 'recipes' =
-    status === 'uploading' || elapsedSeconds < RECIPES_PHASE_AFTER_SECONDS
+    status === 'preparing' || elapsedSeconds < RECIPES_PHASE_AFTER_SECONDS
       ? 'ingredients'
       : 'recipes';
 
@@ -132,6 +161,7 @@ export default function HomePage() {
 
     const nextPreview = URL.createObjectURL(nextFile);
     previewRef.current = nextPreview;
+    preparedRef.current = null;
 
     setFile(nextFile);
     setPreviewUrl(nextPreview);
@@ -139,13 +169,16 @@ export default function HomePage() {
     setError(null);
     setIngredients([]);
     setRecipes([]);
-    setImageUrl(null);
+    setRestored(false);
+    // Empezar con otra foto invalida el recuerdo anterior.
+    clearLastResult();
   }
 
   /** Volver al estado inicial (nueva foto / borrar resultados). */
   function handleReset() {
     if (previewRef.current) URL.revokeObjectURL(previewRef.current);
     previewRef.current = null;
+    preparedRef.current = null;
 
     setFile(null);
     setPreviewUrl(null);
@@ -153,30 +186,29 @@ export default function HomePage() {
     setError(null);
     setIngredients([]);
     setRecipes([]);
-    setImageUrl(null);
+    setRestored(false);
+    clearLastResult();
   }
 
   /**
    * Flujo principal:
-   *  1. Subimos la imagen a Supabase Storage desde el NAVEGADOR y obtenemos
-   *     su URL publica (asi la Server Action no transporta bytes).
-   *  2. Llamamos a la Server Action, que descarga la foto y habla con Gemini.
-   *  3. Pintamos ingredientes y recetas.
+   *  1. Reducimos la foto EN EL NAVEGADOR (JPEG ~1600 px, sin EXIF).
+   *  2. La mandamos en base64 a la Server Action, que llama a Gemini x2.
+   *  3. Pintamos ingredientes y recetas y guardamos el TEXTO en local.
    */
   async function handleGenerate() {
-    if (!file || isBusy || configMissing) return;
+    if (!file || isBusy) return;
 
     setError(null);
-    setIngredients([]);
-    setRecipes([]);
-    setStatus('uploading');
+    setStatus('preparing');
 
     try {
-      const publicUrl = await uploadImageToStorage(file);
-      setImageUrl(publicUrl);
+      // En un reintento reutilizamos la foto ya comprimida.
+      const prepared = preparedRef.current ?? (await prepareImageForAnalysis(file));
+      preparedRef.current = prepared;
 
       setStatus('analyzing');
-      const result = await analyzeWithTimeout(publicUrl);
+      const result = await analyzeWithTimeout(prepared);
 
       if (!result.ok) {
         setError(result.error);
@@ -187,9 +219,13 @@ export default function HomePage() {
       setIngredients(result.ingredients);
       setRecipes(result.recipes);
       setStatus('done');
+      setRestored(false);
+      saveLastResult({ ingredients: result.ingredients, recipes: result.recipes });
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : 'Ha ocurrido un error inesperado. Intentalo de nuevo.',
+        cause instanceof Error
+          ? cause.message
+          : 'Ha ocurrido un error inesperado. Inténtalo de nuevo.',
       );
       setStatus('error');
     }
@@ -205,20 +241,12 @@ export default function HomePage() {
           ¿Qué cocino hoy?
         </h1>
         <p className="mx-auto mt-3 max-w-md text-base text-stone-600">
-          Sube una foto de tu nevera, tu encimera o tu despensa y te digo qué puedes cocinar con lo
+          Haz una foto de tu nevera, tu encimera o tu despensa y te digo qué puedes cocinar con lo
           que hay.
         </p>
       </header>
 
       <section className="mt-8 space-y-4">
-        {configMissing ? (
-          <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Falta configurar Supabase en <code className="font-mono text-xs">.env.local</code>. Copia{' '}
-            <code className="font-mono text-xs">.env.local.example</code> y reinicia el servidor de
-            desarrollo.
-          </p>
-        ) : null}
-
         <ImageUploader
           previewUrl={previewUrl}
           disabled={isBusy}
@@ -229,18 +257,17 @@ export default function HomePage() {
           }}
         />
 
-        {/* Microcopy de confianza: la friccion numero uno de una app que pide
-            una foto es "¿que vais a hacer con ella?". Se responde aqui, en
-            minuscula y sin letra pequeña de verdad, justo bajo la zona de
-            subida. */}
+        {/* Microcopy de confianza: la fricción número uno de una app que pide
+            una foto es "¿qué vais a hacer con ella?". Se responde aquí, en
+            minúscula y sin letra pequeña de verdad. */}
         <p className="text-center text-xs text-stone-400">
-          Sin registro. Tu foto solo se usa para generar las recetas.
+          Sin registro. Tu foto no se guarda: se analiza al momento y se descarta.
         </p>
 
         <button
           type="button"
           onClick={handleGenerate}
-          // Requisito del MVP: el boton solo se habilita cuando hay imagen.
+          // Requisito del MVP: el botón solo se habilita cuando hay imagen.
           disabled={!canGenerate}
           className="w-full rounded-2xl bg-nevera-600 px-6 py-4 text-base font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
         >
@@ -248,9 +275,9 @@ export default function HomePage() {
         </button>
 
         {isBusy ? (
-          /* Estado de carga en DOS fases visibles ("analizando ingredientes" ->
-             "buscando recetas") para que 5-20 s de espera no parezcan un
-             cuelgue. Los segundos se muestran solo en la fase de analisis: son
+          /* Estado de carga en DOS fases visibles ("analizando tu foto" ->
+             "buscando recetas") para que 4-20 s de espera no parezcan un
+             cuelgue. Los segundos se muestran solo en la fase de análisis: son
              el recordatorio de que sigue trabajando. */
           <div
             role="status"
@@ -262,7 +289,7 @@ export default function HomePage() {
               className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-nevera-200 border-t-nevera-600"
             />
             <p className="text-sm text-stone-600">
-              {loadingPhase === 'ingredients' ? 'Analizando ingredientes...' : 'Buscando recetas...'}
+              {loadingPhase === 'ingredients' ? 'Analizando tu foto...' : 'Buscando recetas...'}
               {status === 'analyzing' ? (
                 /* Math.max evita el feo "(0 s)" en el primer segundo. */
                 <span className="text-stone-400"> ({Math.max(elapsedSeconds, 1)} s)</span>
@@ -274,9 +301,20 @@ export default function HomePage() {
         {error ? (
           <div
             role="alert"
-            className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            className="space-y-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
           >
-            {error}
+            <p>{error}</p>
+            {/* Reintentar sin volver a elegir la foto: se reutiliza la imagen ya
+                comprimida (preparedRef), así que no cuesta nada al usuario. */}
+            {file && !isBusy ? (
+              <button
+                type="button"
+                onClick={handleGenerate}
+                className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 transition hover:bg-red-100 active:scale-[0.99]"
+              >
+                Reintentar
+              </button>
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -296,6 +334,15 @@ export default function HomePage() {
             </button>
           </div>
 
+          {restored ? (
+            /* Aviso honesto: lo que se guarda es el TEXTO de las recetas en este
+               dispositivo, no la foto. */
+            <p className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2 text-xs leading-relaxed text-stone-500">
+              Estas son tus últimas recetas: las guardamos en este dispositivo para que no las
+              pierdas al cerrar la app. La foto no se guarda.
+            </p>
+          ) : null}
+
           {/* Mostramos el inventario detectado: es la "trazabilidad" del MVP.
               Si el modelo se ha colado con algo, el usuario lo ve al instante. */}
           {ingredients.length > 0 ? (
@@ -313,18 +360,15 @@ export default function HomePage() {
                   </li>
                 ))}
               </ul>
-              {imageUrl ? (
-                <a
-                  href={imageUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-3 inline-block text-xs font-medium text-nevera-700 underline decoration-nevera-300 underline-offset-2"
-                >
-                  Ver la foto analizada
-                </a>
-              ) : null}
             </div>
           ) : null}
+
+          {/* Leyenda: los tres colores de las tarjetas, explicados una vez y
+              arriba (para no repetirlo en cada receta). */}
+          <p className="mt-3 text-[11px] leading-relaxed text-stone-400">
+            Verde: lo que tienes. Ámbar: especias que realzan el plato. Gris punteado: lo que te
+            falta y es opcional.
+          </p>
 
           <div className="mt-4 space-y-4">
             {recipes.map((recipe, index) => (
@@ -344,8 +388,8 @@ export default function HomePage() {
 
       <footer className="mt-auto pt-12 text-center text-xs leading-relaxed text-stone-400">
         <p>
-          QuéCocino · MVP anónimo. Las fotos se guardan en un bucket público temporal y las recetas
-          las genera Gemini.
+          QuéCocino · MVP anónimo. Las fotos no se guardan en ningún sitio: se envían a Gemini para
+          leerlas y se descartan al generar las recetas.
         </p>
         <p className="mt-1">Revisa siempre los ingredientes antes de cocinar.</p>
       </footer>

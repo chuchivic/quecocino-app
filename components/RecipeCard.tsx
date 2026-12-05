@@ -59,6 +59,70 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
         </section>
       ) : null}
 
+      {recipe.optionalIngredients.length > 0 ? (
+        /* "Te falta": lo que NO tienes. Gris punteado a proposito: es
+           informacion para decidir (o para la lista de la compra), nunca un
+           requisito, y no debe confundirse con lo que si tienes (verde). */
+        <section className="mt-4">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+            Te falta <span className="font-normal normal-case text-stone-400">(opcional)</span>
+          </h4>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {recipe.optionalIngredients.map((ingredient) => (
+              <li
+                key={`${recipe.title}-missing-${ingredient}`}
+                className="rounded-full border border-dashed border-stone-300 bg-white px-3 py-1 text-xs font-medium capitalize text-stone-500"
+              >
+                {ingredient}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {recipe.seasonings.length > 0 ? (
+        /* "Para realzar": el detalle que convierte una cena correcta en una
+           buena cena. Ambar para que se lea como "mejora", no como "recado".
+           Se muestran dosis y momento porque una especia sin cantidad no
+           ayuda a nadie; el motivo va debajo, en una linea por especia. */
+        <section className="mt-4">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+            Para realzar{' '}
+            <span className="font-normal normal-case text-amber-600/80">(opcional)</span>
+          </h4>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {recipe.seasonings.map((seasoning) => {
+              const detail = [seasoning.amount, seasoning.when].filter(Boolean).join(' · ');
+
+              return (
+                <li
+                  key={`${recipe.title}-seasoning-${seasoning.name}`}
+                  className="rounded-full bg-amber-50 px-3 py-1 text-xs text-amber-900 ring-1 ring-inset ring-amber-200"
+                >
+                  <span className="font-semibold capitalize">{seasoning.name}</span>
+                  {detail ? <span className="ml-1 text-amber-800/80">{detail}</span> : null}
+                </li>
+              );
+            })}
+          </ul>
+
+          {recipe.seasonings.some((seasoning) => seasoning.why) ? (
+            <ul className="mt-2 space-y-1">
+              {recipe.seasonings.map((seasoning) =>
+                seasoning.why ? (
+                  <li
+                    key={`${recipe.title}-why-${seasoning.name}`}
+                    className="text-xs leading-relaxed text-stone-500"
+                  >
+                    <span className="capitalize">{seasoning.name}</span>: {seasoning.why}
+                  </li>
+                ) : null,
+              )}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
       <section className="mt-4">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">Pasos</h4>
         <ol className="mt-2 space-y-2">

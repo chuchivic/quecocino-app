@@ -6,6 +6,25 @@
  * tambien importa este modulo y no queremos filtrar codigo de servidor.
  */
 
+/**
+ * Especia o hierba que REALZA una receta concreta.
+ *
+ * No es un ingrediente que falte (eso es `optionalIngredients`): es el detalle
+ * que convierte una cena correcta en una buena cena, y casi siempre ya esta en
+ * el especiero de casa. De ahi que `amount`/`when`/`why` sean opcionales: el
+ * modelo puede devolver solo el nombre y la tarjeta sigue funcionando.
+ */
+export type Seasoning = {
+  /** Nombre en minusculas, ej: "tomillo". */
+  name: string;
+  /** Cantidad aproximada, ej: "1/2 cucharadita". */
+  amount?: string;
+  /** Momento de anadirla, ej: "en el sofrito". */
+  when?: string;
+  /** Por que realza este plato, ej: "liga con el pollo y la patata". */
+  why?: string;
+};
+
 /** Una receta generada por Gemini. */
 export type Recipe = {
   /** Nombre corto y apetecible, ej: "Tortilla de calabacin y queso". */
@@ -14,15 +33,43 @@ export type Recipe = {
   summary: string;
   /** Subconjunto EXACTO de los ingredientes detectados en la foto. */
   ingredientsUsed: string[];
-  /** Pasos muy breves (2-5), pensados para leer en el movil mientras cocinas. */
+  /**
+   * Lo que NO tienes y mejoraria el plato ("te falta: nata"). Nunca bloquea la
+   * receta: es informacion para decidir o para la lista de la compra.
+   */
+  optionalIngredients: string[];
+  /** De 0 a 3 especias que realzan el plato, con dosis y momento. */
+  seasonings: Seasoning[];
+  /** Pasos muy breves (2-6), pensados para leer en el movil mientras cocinas. */
   steps: string[];
 };
+
+/**
+ * Foto ya preparada en el navegador (reducida a JPEG ~1600 px y sin EXIF).
+ * Viaja en base64 dentro de la Server Action: no se sube a ningun sitio ni se
+ * guarda en ningun sitio.
+ */
+export type ImagePayload = {
+  /** Bytes de la imagen en base64, SIN el prefijo `data:`. */
+  base64: string;
+  /** MIME real (el servidor lo vuelve a comprobar leyendo los magic bytes). */
+  mimeType: string;
+};
+
+/**
+ * Tope de bytes de la imagen que viaja en la peticion.
+ *
+ * POR QUE 2,8 MB: el cuerpo de una Server Action esta limitado a 4 MB
+ * (`next.config.js`) y base64 infla un ~33 %, asi que 2,8 MB de imagen dejan
+ * ~3,7 MB de payload. Con la recompresion a 1600 px lo normal es no pasar de
+ * 400 KB; este limite solo cubre el caso "no se pudo recomprimir".
+ * Vive aqui para que cliente y servidor no se desincronicen.
+ */
+export const MAX_IMAGE_BYTES = 2_800_000;
 
 /** Respuesta correcta de la Server Action. */
 export type AnalyzeSuccess = {
   ok: true;
-  /** URL publica de la imagen en Supabase Storage. */
-  imageUrl: string;
   /** Ingredientes que Gemini considero comestibles. */
   ingredients: string[];
   recipes: Recipe[];
@@ -36,5 +83,11 @@ export type AnalyzeFailure = {
 
 export type AnalyzeResult = AnalyzeSuccess | AnalyzeFailure;
 
-/** Estados posibles del flujo de la UI. */
-export type AppStatus = 'idle' | 'uploading' | 'analyzing' | 'done' | 'error';
+/**
+ * Estados posibles del flujo de la UI.
+ *
+ * `preparing` = reduciendo la foto en el propio movil (canvas). Es una fase
+ * corta (~100-300 ms) pero real: en un movil modesto con una foto de 12 MP se
+ * nota, y asi el usuario no ve "analizando" mientras aun no se ha enviado nada.
+ */
+export type AppStatus = 'idle' | 'preparing' | 'analyzing' | 'done' | 'error';

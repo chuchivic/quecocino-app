@@ -6,7 +6,7 @@ import {
   type GenerateContentParameters,
   type Schema,
 } from '@google/genai';
-import type { Recipe } from './types';
+import type { Recipe, Seasoning } from './types';
 
 /**
  * ===========================================================================
@@ -21,7 +21,7 @@ import type { Recipe } from './types';
  *
  *   Imagen --(1) extraer ingredientes--> ["tomate", "huevos", ...]
  *              |
- *              +--(2) sugerir recetas--> [{ title, ingredientsUsed, steps }, ...]
+ *              +--(2) sugerir recetas--> [{ title, ingredientsUsed, seasonings, steps }, ...]
  *
  * POR QUE DOS LLAMADAS:
  *  - Cada prompt tiene UNA sola responsabilidad -> menos alucinaciones.
@@ -151,9 +151,9 @@ function attemptTimeout(deadline?: number): number | null {
 }
 
 /**
- * Cliente singleton (mismo razonamiento que en supabaseClient.ts):
- * lo creamos la primera vez que se usa para poder dar un error claro si falta
- * la clave, sin romper el build de Next.js cuando todavia no hay .env.local.
+ * Cliente singleton: lo creamos la primera vez que se usa para poder dar un
+ * error claro si falta la clave, sin romper el build de Next.js cuando todavia
+ * no hay .env.local.
  *
  * SDK: `@google/genai` (Google GenAI SDK, GA). El antiguo
  * `@google/generative-ai` esta deprecado desde el 30/11/2025 y no recibe
@@ -235,6 +235,38 @@ const RECIPES_SCHEMA: Schema = {
               'Manten la lista minima (0-4). Vacia si no hace falta nada mas.',
             items: { type: Type.STRING },
           },
+          seasonings: {
+            type: Type.ARRAY,
+            description:
+              'De 0 a 3 especias o hierbas que REALCEN esta receta concreta (pimienta negra, ' +
+              'tomillo, albahaca, oregano, pimenton, comino, romero, laurel, nuez moscada, ' +
+              'jengibre, curri, guindilla, canela...). Nunca sal, aceite ni agua. ' +
+              'Vacio si ninguna mejora de verdad el plato.',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: {
+                  type: Type.STRING,
+                  description: 'Nombre de la especia en espanol, en minusculas y singular.',
+                },
+                amount: {
+                  type: Type.STRING,
+                  description: 'Cantidad aproximada, ej: "una pizca", "1/2 cucharadita".',
+                },
+                when: {
+                  type: Type.STRING,
+                  description: 'Cuando anadirla, ej: "en el sofrito", "al servir al plato".',
+                },
+                why: {
+                  type: Type.STRING,
+                  description: 'Por que realza este plato, en menos de 12 palabras.',
+                },
+              },
+              // Solo el nombre es obligatorio: si el modelo devuelve unicamente
+              // "tomillo", la tarjeta lo pinta igual (el resto es adorno util).
+              required: ['name'],
+            },
+          },
           summary: {
             type: Type.STRING,
             description: 'Una sola frase (max. 20 palabras) explicando que se consigue.',
@@ -245,7 +277,10 @@ const RECIPES_SCHEMA: Schema = {
             items: { type: Type.STRING },
           },
         },
-        required: ['name', 'usedIngredients', 'optionalIngredients', 'steps'],
+        // 'seasonings' va como obligatorio (aunque sea un array VACIO valido):
+        // asi el modelo siempre decide explicitamente si hay especias que
+        // realcen el plato, en vez de olvidarse del campo.
+        required: ['name', 'usedIngredients', 'optionalIngredients', 'seasonings', 'steps'],
       },
     },
   },
@@ -289,34 +324,51 @@ const INGREDIENTS_PROMPT = `Analiza esta imagen. Identifica ÚNICAMENTE los ingr
  * PROMPT 2 - GENERACION DE RECETAS
  *
  * Aqui ya no hay imagen: el modelo solo ve el inventario. Lo importante es
- * evitar dos alucinaciones tipicas:
+ * evitar tres alucinaciones tipicas:
  *   a) Recetas que necesitan media despensa ("paella" con 3 ingredientes).
  *   b) Ingredientes inventados en "usedIngredients", que romperian la promesa
  *      del producto: "esto se hace con lo que hay en la foto".
+ *   c) Especias de relleno ("ponle curry" a una tortilla) o especias que se
+ *      pisan entre si. Por eso `seasonings` pide cantidad, momento y motivo:
+ *      si el modelo no sabe justificar una especia, no la propone.
  *
- * El prompt es deliberadamente CORTO y generico (chef creativo y practico,
- * maximo 6 pasos) para que valga con cualquier inventario: nevera, despensa,
- * compra del mercado... La separacion entre lo que hay y lo que falta vive en
- * el contrato JSON:
+ * La separacion entre lo que hay, lo que falta y lo que realza vive en el
+ * contrato JSON: tres listas que la tarjeta pinta con tres colores distintos.
  *  - "usedIngredients": subconjunto LITERAL del inventario (lo que ya tienes).
  *  - "optionalIngredients": extras minimos que mejorarian la receta (lo que
- *    faltaria comprar). Antes esto se mencionaba en prosa dentro de "summary";
- *    ahora es un campo propio y por tanto se puede pintar sin parsear texto.
+ *    faltaria comprar). Nunca bloquean: el plato se puede hacer sin ellos.
+ *  - "seasonings": 0-3 especias/hierbas que elevan el plato. Se asume despensa
+ *    base (sal, aceite, agua) y NO se listan: si algo es imprescindible de
+ *    verdad, va dentro del paso correspondiente.
  *
- * OJO (para quien edite esto): el ejemplo JSON del prompt lista 4 campos, pero
- * el esquema real anade `summary` como campo OPCIONAL (una frase de gancho que
- * ya pinta RecipeCard). `responseSchema` manda sobre el ejemplo, asi que el
- * modelo puede devolverlo; si no lo devuelve, la tarjeta simplemente no muestra
- * esa linea. El contrato se mantiene tolerante en `normalizeRecipes`.
+ * OJO (para quien edite esto): el ejemplo JSON lista los 6 campos, pero el
+ * esquema real hace `summary` opcional y `seasonings` puede venir vacio. El
+ * contrato se mantiene tolerante en `normalizeRecipes`.
  *
  * MEJORAS POSIBLES:
- *  - Pasar tambien los "utensilios disponibles" para filtrar recetas de horno.
+ *  - Pasar los "utensilios disponibles" para filtrar recetas de horno.
+ *  - Pasar el "especiero" del usuario y un flag "sin picante" para no sugerir
+ *    especias que no tiene o que no quiere.
  *  - Usar streaming para mostrar la primera receta antes de terminar.
  */
 function buildRecipesPrompt(ingredients: string[]): string {
   const inventory = ingredients.join(', ');
 
-  return `Actúa como un chef creativo y práctico. Usando esta lista de ingredientes: ${inventory}. Sugiere ${MIN_RECIPES} recetas sencillas que se puedan preparar principalmente con ellos. Para cada receta indica: nombre, ingredientes de la lista que utiliza, ingredientes extra opcionales (mínimos), y pasos muy breves (máximo 6). Devuelve la respuesta en JSON estricto con este formato: { "recipes": [ { "name": "...", "usedIngredients": ["..."], "optionalIngredients": ["..."], "steps": ["..."] } ] }. No añadas texto fuera del JSON.`;
+  return `Actúa como un chef práctico que cocina para alguien con prisa en su propia casa.
+
+Inventario disponible: ${inventory}.
+
+Propón ${MIN_RECIPES} recetas sencillas que se preparen principalmente con esos ingredientes. Para cada receta:
+- "name": nombre corto y apetecible, como se lo dirías a un amigo.
+- "usedIngredients": SOLO ingredientes de la lista de arriba, copiados literalmente.
+- "optionalIngredients": como máximo 4 ingredientes que no están en la lista y que mejorarían el plato. Lista vacía si no hace falta comprar nada.
+- "seasonings": de 0 a 3 especias o hierbas que REALCEN esta receta concreta (pimienta negra, tomillo, albahaca, orégano, pimentón, comino, romero, laurel, nuez moscada, jengibre, curri, guindilla, canela...). Para cada una indica "name", "amount" (cantidad aproximada), "when" (en qué momento se añade: sofrito, horno, al servir...) y "why" (por qué realza el plato, máximo 12 palabras). Reglas: solo si mejora de verdad; que no se pisen entre ellas; nunca sal, aceite ni agua; no repitas algo que ya uses como ingrediente. Si ninguna aporta, devuelve la lista vacía.
+- "summary": una sola frase con el gancho del plato.
+- "steps": de 2 a 6 pasos muy breves (máximo 25 palabras cada uno).
+
+Asume que en casa hay sal, aceite, agua y utensilios básicos. Si una especia es IMPRESCINDIBLE para que el plato salga bien, ponla dentro del paso correspondiente además de sugerirla.
+
+Devuelve la respuesta en JSON estricto con este formato: { "recipes": [ { "name": "...", "usedIngredients": ["..."], "optionalIngredients": ["..."], "seasonings": [ { "name": "...", "amount": "...", "when": "...", "why": "..." } ], "summary": "...", "steps": ["..."] } ] }. No añadas texto fuera del JSON.`;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -379,6 +431,125 @@ function normalizeIngredients(value: unknown): string[] {
   return result;
 }
 
+/* ------------------------------------------------------------------------- *
+ * NORMALIZACION DE LAS LISTAS "EXTRA" (te falta / para realzar)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Lo que se da por hecho en cualquier cocina. Si el modelo lo devuelve como
+ * "especia que realza", es ruido: no aporta nada al usuario. Se filtra aqui y
+ * no solo en el prompt porque el prompt es una peticion, no una garantia.
+ */
+const PANTRY_BASE = new Set([
+  'sal',
+  'sal fina',
+  'sal gruesa',
+  'aceite',
+  'aceite de oliva',
+  'aceite de oliva virgen extra',
+  'agua',
+]);
+
+const MAX_OPTIONAL_INGREDIENTS = 4;
+const MAX_SEASONINGS = 3;
+
+/** Texto de una linea: sin saltos, sin espacios de mas y sin desbordes. */
+function oneLine(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxLength).trim();
+}
+
+/** Clave de deduplicado tolerante: "tomates" y "tomate" son lo mismo. */
+function dedupeKey(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, ' ').trim().replace(/s$/, '');
+}
+
+/** Nombre limpio en minusculas, o '' si no sirve como nombre. */
+function cleanName(value: unknown, maxLength: number): string {
+  const clean = (typeof value === 'string' ? value : '')
+    .toLowerCase()
+    .replace(/^[-*•\d.\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean || clean.length > maxLength) return '';
+  return clean;
+}
+
+/**
+ * "Te falta": ingredientes fuera del inventario que mejorarian el plato.
+ *
+ * Se descartan los de despensa base, los que ya estan en el inventario y los
+ * que ya se proponen como especia (no queremos "pimienta" dos veces en la
+ * misma tarjeta).
+ */
+function normalizeOptionalIngredients(value: unknown, exclude: string[]): string[] {
+  const seen = new Set(exclude.map(dedupeKey));
+  const result: string[] = [];
+
+  for (const raw of toStringList(value)) {
+    const name = cleanName(raw, 40);
+    if (!name || PANTRY_BASE.has(name)) continue;
+
+    const key = dedupeKey(name);
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    result.push(name);
+    if (result.length >= MAX_OPTIONAL_INGREDIENTS) break;
+  }
+
+  return result;
+}
+
+/**
+ * "Para realzar": especias/hierbas de 0 a 3, con dosis y momento.
+ *
+ * Tolera que el modelo devuelva strings sueltos ("tomillo") en vez de objetos:
+ * en ese caso el nombre es todo lo que hay y la tarjeta lo pinta igual.
+ */
+function normalizeSeasonings(value: unknown, ingredientsUsed: string[]): Seasoning[] {
+  if (!Array.isArray(value)) return [];
+
+  const seen = new Set(ingredientsUsed.map(dedupeKey));
+  const result: Seasoning[] = [];
+
+  for (const entry of value) {
+    let name: unknown = '';
+    let amount = '';
+    let when = '';
+    let why = '';
+
+    if (typeof entry === 'string') {
+      name = entry;
+    } else if (entry && typeof entry === 'object') {
+      const candidate = entry as Record<string, unknown>;
+      name = candidate.name;
+      amount = oneLine(candidate.amount, 40);
+      when = oneLine(candidate.when, 40);
+      why = oneLine(candidate.why, 90);
+    }
+
+    const clean = cleanName(name, 30);
+    if (!clean || PANTRY_BASE.has(clean)) continue;
+
+    const key = dedupeKey(clean);
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    result.push({
+      name: clean,
+      amount: amount || undefined,
+      when: when || undefined,
+      why: why || undefined,
+    });
+
+    if (result.length >= MAX_SEASONINGS) break;
+  }
+
+  return result;
+}
+
 /** Valida y normaliza la lista de recetas devuelta por el modelo. */
 function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
   if (!Array.isArray(value)) return [];
@@ -404,14 +575,30 @@ function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
 
     // Nos quedamos SOLO con ingredientes que existen en el inventario.
     // Defensa en profundidad: el prompt ya lo prohibe, esto lo garantiza.
-    const ingredientsUsed = toStringList(candidate.usedIngredients ?? candidate.ingredientsUsed)
+    const usedFromModel = toStringList(candidate.usedIngredients ?? candidate.ingredientsUsed)
       .map((entry) => entry.toLowerCase().trim())
       .filter((entry) => knownIngredients.has(entry));
 
+    const ingredientsUsed = usedFromModel.length > 0 ? usedFromModel : ingredients.slice(0, 3);
+
+    // Las especias se normalizan ANTES que los "te falta" para poder excluir de
+    // esa lista lo que ya se sugiere como especia ("pimienta" dos veces).
+    const seasonings = normalizeSeasonings(
+      candidate.seasonings ?? candidate.spices,
+      ingredientsUsed,
+    );
+
     recipes.push({
       title,
-      summary: typeof candidate.summary === 'string' ? candidate.summary.trim() : '',
-      ingredientsUsed: ingredientsUsed.length > 0 ? ingredientsUsed : ingredients.slice(0, 3),
+      summary: oneLine(candidate.summary, 200),
+      ingredientsUsed,
+      // `missing` es el nombre que usaba el prompt anterior: se acepta por
+      // compatibilidad con respuestas ya cacheadas o con otro modelo.
+      optionalIngredients: normalizeOptionalIngredients(
+        candidate.optionalIngredients ?? candidate.missing,
+        [...ingredientsUsed, ...seasonings.map((seasoning) => seasoning.name)],
+      ),
+      seasonings,
       // El prompt pide "maximo 6 pasos"; el corte en codigo es la red de
       // seguridad para que la tarjeta no se convierta en un muro de texto.
       steps: steps.slice(0, 6),
@@ -627,15 +814,20 @@ async function generateJson(params: {
 /**
  * PASO 1: imagen -> ingredientes.
  *
- * Enviamos la imagen como `inlineData` (base64) en lugar de pasarle a Gemini
- * la URL publica de Supabase. Motivos:
- *  - Es determinista: no dependemos de que Gemini pueda descargar nuestro
- *    bucket (firewalls, buckets que pasen a privados, URLs caducadas).
+ * La imagen llega YA reducida y re-codificada a JPEG por el navegador
+ * (lib/imageCompress.ts) y se envia como `inlineData` (base64) dentro de la
+ * Server Action. Motivos:
+ *  - No hay intermediarios: los bytes pasan del movil a Gemini por nuestro
+ *    servidor, sin bucket, sin URL publica y sin descarga extra (un salto de
+ *    red menos = ~1-2 s menos de espera).
+ *  - Es determinista: no dependemos de que Gemini pueda descargar un objeto de
+ *    un tercero (firewalls, buckets que pasan a privados, URLs caducadas).
  *  - Controlamos mimeType y tamano exactos, que es lo que valida la API.
- *  - Si algun dia el bucket es privado, solo cambia quien descarga la imagen
- *    (nuestro servidor con una signed URL), no esta llamada.
- * Alternativa mas ligera (menos bytes en la peticion): `fileData.fileUri` con
- * la URL publica. Buena idea cuando las fotos empiecen a ser grandes.
+ *  - El JPEG del canvas no lleva EXIF: ni GPS ni modelo de camara viajan.
+ * Limite practico: el cuerpo de la Server Action son 4 MB (next.config.js) y
+ * base64 infla un 33 %, de ahi el tope de 2,8 MB de `MAX_IMAGE_BYTES`.
+ * Alternativa si algun dia hacen falta fotos de mas calidad: `fileData.fileUri`
+ * apuntando a una URL firmada de vida corta.
  */
 export async function extractIngredientsFromImage(
   image: {
