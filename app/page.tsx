@@ -1,0 +1,264 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import ImageUploader from '@/components/ImageUploader';
+import RecipeCard from '@/components/RecipeCard';
+import { analyzeFridgeImage } from './actions';
+import { isSupabaseConfigured, uploadImageToStorage } from '@/lib/supabaseClient';
+import type { NeveraStatus, Recipe } from '@/lib/types';
+
+/**
+ * ===========================================================================
+ *  app/page.tsx - Nevera (single page)
+ * ===========================================================================
+ * Toda la app vive en esta vista. El estado es 100% local (React hooks):
+ * no hay auth ni base de datos, asi que al recargar se pierde todo. Es
+ * exactamente lo que queremos para validar la idea con usuarios reales.
+ *
+ * Maquina de estados (status):
+ *   idle -> uploading -> analyzing -> done
+ *                  \-> error (en cualquiera de los dos pasos)
+ *
+ * POR QUE UNA PAGINA 'use client' ENTERA:
+ * el flujo depende de File, URL.createObjectURL y del estado del input de
+ * archivos, todo exclusivo del navegador. Cuando el MVP crezca, lo natural
+ * es mover la cabecera a un Server Component y dejar solo el flujo como
+ * cliente, pero hoy anadir esa frontera no aporta nada.
+ * ===========================================================================
+ */
+export default function HomePage() {
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [status, setStatus] = useState<NeveraStatus>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [ingredients, setIngredients] = useState<string[]>([]);
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+
+  // Guardamos la ultima object URL creada para revocarla y evitar fugas de
+  // memoria (cada foto en alta resolucion puede ocupar varios MB).
+  const previewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewRef.current) URL.revokeObjectURL(previewRef.current);
+    };
+  }, []);
+
+  const isBusy = status === 'uploading' || status === 'analyzing';
+  // Si falta configuracion, mostramos el aviso y no dejamos gastar llamadas.
+  const configMissing = !isSupabaseConfigured();
+  const canGenerate = Boolean(file) && !isBusy && !configMissing;
+
+  /** El usuario ha elegido (o cambiado) la foto: reseteamos todo el flujo. */
+  function handleSelect(nextFile: File) {
+    if (previewRef.current) URL.revokeObjectURL(previewRef.current);
+
+    const nextPreview = URL.createObjectURL(nextFile);
+    previewRef.current = nextPreview;
+
+    setFile(nextFile);
+    setPreviewUrl(nextPreview);
+    setStatus('idle');
+    setError(null);
+    setIngredients([]);
+    setRecipes([]);
+    setImageUrl(null);
+  }
+
+  /** Volver al estado inicial (nueva foto / borrar resultados). */
+  function handleReset() {
+    if (previewRef.current) URL.revokeObjectURL(previewRef.current);
+    previewRef.current = null;
+
+    setFile(null);
+    setPreviewUrl(null);
+    setStatus('idle');
+    setError(null);
+    setIngredients([]);
+    setRecipes([]);
+    setImageUrl(null);
+  }
+
+  /**
+   * Flujo principal:
+   *  1. Subimos la imagen a Supabase Storage desde el NAVEGADOR y obtenemos
+   *     su URL publica (asi la Server Action no transporta bytes).
+   *  2. Llamamos a la Server Action, que descarga la foto y habla con Gemini.
+   *  3. Pintamos ingredientes y recetas.
+   */
+  async function handleGenerate() {
+    if (!file || isBusy || configMissing) return;
+
+    setError(null);
+    setIngredients([]);
+    setRecipes([]);
+    setStatus('uploading');
+
+    try {
+      const publicUrl = await uploadImageToStorage(file);
+      setImageUrl(publicUrl);
+
+      setStatus('analyzing');
+      const result = await analyzeFridgeImage(publicUrl);
+
+      if (!result.ok) {
+        setError(result.error);
+        setStatus('error');
+        return;
+      }
+
+      setIngredients(result.ingredients);
+      setRecipes(result.recipes);
+      setStatus('done');
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : 'Ha ocurrido un error inesperado. Intentalo de nuevo.',
+      );
+      setStatus('error');
+    }
+  }
+
+  return (
+    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col px-4 pb-16 pt-8 sm:pt-12">
+      <header className="text-center">
+        <span className="inline-flex items-center gap-2 rounded-full bg-nevera-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-nevera-800">
+          Nevera
+        </span>
+        <h1 className="mt-4 text-4xl font-extrabold tracking-tight text-stone-900 sm:text-5xl">
+          ¿Qué cocino hoy?
+        </h1>
+        <p className="mx-auto mt-3 max-w-md text-base text-stone-600">
+          Haz una foto a tu nevera y te proponemos 3 recetas con lo que ya tienes. Sin registros y
+          sin complicaciones.
+        </p>
+      </header>
+
+      <section className="mt-8 space-y-4">
+        {configMissing ? (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Falta configurar Supabase en <code className="font-mono text-xs">.env.local</code>. Copia{' '}
+            <code className="font-mono text-xs">.env.local.example</code> y reinicia el servidor de
+            desarrollo.
+          </p>
+        ) : null}
+
+        <ImageUploader
+          previewUrl={previewUrl}
+          disabled={isBusy}
+          onSelect={handleSelect}
+          onError={(message) => {
+            setError(message);
+            setStatus('error');
+          }}
+        />
+
+        <button
+          type="button"
+          onClick={handleGenerate}
+          // Requisito del MVP: el boton solo se habilita cuando hay imagen.
+          disabled={!canGenerate}
+          className="w-full rounded-2xl bg-nevera-600 px-6 py-4 text-base font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
+        >
+          {isBusy ? 'Procesando…' : 'Generar recetas'}
+        </button>
+
+        {isBusy ? (
+          /* Estado de carga: mensaje distinto segun en que paso vamos, para
+             que la espera se entienda (subir != pensar). */
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-card"
+          >
+            <span
+              aria-hidden="true"
+              className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-nevera-200 border-t-nevera-600"
+            />
+            <p className="text-sm text-stone-600">
+              {status === 'uploading'
+                ? 'Subiendo tu foto…'
+                : 'Mirando dentro de tu nevera y pensando recetas… (unos segundos)'}
+            </p>
+          </div>
+        ) : null}
+
+        {error ? (
+          <div
+            role="alert"
+            className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          >
+            {error}
+          </div>
+        ) : null}
+      </section>
+
+      {status === 'done' && recipes.length > 0 ? (
+        <section className="mt-10 animate-fade-up">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-xl font-bold text-stone-900">Tus recetas</h2>
+            <button
+              type="button"
+              onClick={handleReset}
+              className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+            >
+              Nueva foto
+            </button>
+          </div>
+
+          {/* Mostramos el inventario detectado: es la "trazabilidad" del MVP.
+              Si el modelo se ha colado con algo, el usuario lo ve al instante. */}
+          {ingredients.length > 0 ? (
+            <div className="mt-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
+              <p className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                Hemos visto {ingredients.length} ingrediente{ingredients.length === 1 ? '' : 's'}
+              </p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {ingredients.map((ingredient) => (
+                  <li
+                    key={ingredient}
+                    className="rounded-full bg-stone-100 px-3 py-1 text-xs font-medium capitalize text-stone-700"
+                  >
+                    {ingredient}
+                  </li>
+                ))}
+              </ul>
+              {imageUrl ? (
+                <a
+                  href={imageUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-3 inline-block text-xs font-medium text-nevera-700 underline decoration-nevera-300 underline-offset-2"
+                >
+                  Ver la foto analizada
+                </a>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="mt-4 space-y-4">
+            {recipes.map((recipe, index) => (
+              <RecipeCard key={`${recipe.title}-${index}`} recipe={recipe} index={index} />
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleReset}
+            className="mt-6 w-full rounded-2xl border border-stone-300 bg-white px-6 py-3.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 active:scale-[0.99]"
+          >
+            Probar con otra foto
+          </button>
+        </section>
+      ) : null}
+
+      <footer className="mt-auto pt-12 text-center text-xs leading-relaxed text-stone-400">
+        <p>
+          Nevera · MVP anónimo. Las fotos se guardan en un bucket público temporal y las recetas las
+          genera Gemini.
+        </p>
+        <p className="mt-1">Revisa siempre los ingredientes antes de cocinar.</p>
+      </footer>
+    </main>
+  );
+}

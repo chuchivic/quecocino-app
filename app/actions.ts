@@ -1,0 +1,177 @@
+'use server';
+
+import { extractIngredientsFromImage, suggestRecipesFromIngredients } from '@/lib/gemini';
+import type { AnalyzeResult } from '@/lib/types';
+
+/**
+ * ===========================================================================
+ *  app/actions.ts - Server Action "analizar nevera"
+ * ===========================================================================
+ * POR QUE UNA SERVER ACTION Y NO UNA API ROUTE:
+ *  - El cliente la importa y la llama como una funcion async normal, sin
+ *    fetch manual, sin URLs que mantener y sin tipos duplicados.
+ *  - Se ejecuta SIEMPRE en el servidor: aqui vive GEMINI_API_KEY, que jamas
+ *    debe viajar al navegador.
+ *  - Next.js le aplica proteccion de origen/CSRF por defecto.
+ * Si algun dia hay que consumirla desde fuera (app nativa), basta envolverla
+ * en un route handler que llame a esta misma funcion.
+ *
+ * FLUJO COMPLETO:
+ *   navegador --(sube foto)--> Supabase Storage --> URL publica
+ *   navegador --(analyzeFridgeImage(url))--> esta accion --> Gemini x2
+ *   esta accion --(AnalyzeResult)--> navegador --> tarjetas de recetas
+ * ===========================================================================
+ */
+
+/** Tope duro del lado servidor: 8 MB por imagen (igual que en el cliente). */
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * MIME permitidos. Gemini soporta estos formatos; enviarle otra cosa
+ * (pdf, svg...) solo produce errores confusos.
+ */
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+/**
+ * Validacion de la URL recibida.
+ *
+ * POR QUE IMPORTA (SSRF): esta accion hace un fetch de una URL que llega
+ * desde el navegador. Sin validar, cualquiera podria pedirnos que
+ * descarguemos http://169.254.169.254/... (metadatos de la nube) o cualquier
+ * host interno de la red. Exigimos HTTPS + que el host sea el de Supabase.
+ */
+function assertTrustedImageUrl(rawUrl: string): URL {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error('La URL de la imagen no es valida.');
+  }
+
+  if (url.protocol !== 'https:') {
+    throw new Error('La imagen debe servirse por HTTPS.');
+  }
+
+  const supabaseHost = process.env.NEXT_PUBLIC_SUPABASE_URL
+    ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname
+    : null;
+
+  if (!supabaseHost || url.hostname !== supabaseHost) {
+    throw new Error('La imagen debe estar alojada en el bucket de Supabase del proyecto.');
+  }
+
+  return url;
+}
+
+/**
+ * Descarga la imagen publica y la convierte a base64.
+ * Se hace en el servidor para validar tipo y tamano ANTES de gastar una
+ * llamada a Gemini, y para no depender de que Gemini descargue la URL.
+ */
+async function downloadImageAsBase64(
+  url: URL,
+): Promise<{ base64: string; mimeType: string }> {
+  const response = await fetch(url, { cache: 'no-store' });
+
+  if (!response.ok) {
+    throw new Error(`No pudimos leer la imagen de Storage (HTTP ${response.status}).`);
+  }
+
+  const headerType = (response.headers.get('content-type') ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+
+  if (headerType && !headerType.startsWith('image/')) {
+    throw new Error('El archivo subido no es una imagen.');
+  }
+
+  const mimeType = ALLOWED_MIME_TYPES.has(headerType) ? headerType : 'image/jpeg';
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+
+  if (buffer.byteLength === 0) {
+    throw new Error('La imagen esta vacia.');
+  }
+  if (buffer.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error('La imagen es demasiado grande (maximo 8 MB).');
+  }
+
+  return { base64: buffer.toString('base64'), mimeType };
+}
+
+/** Traduce errores tecnicos a mensajes que un humano puede entender. */
+function toFriendlyMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+
+  if (/API_KEY|api key|unauthorized|permission|403/i.test(message)) {
+    return 'La clave de Gemini no es valida o no tiene permisos. Revisa GEMINI_API_KEY.';
+  }
+  if (/quota|429|rate limit|resource_exhausted/i.test(message)) {
+    return 'Hemos alcanzado el limite gratuito de Gemini. Espera un momento y vuelve a intentarlo.';
+  }
+  if (/SAFETY|blocked|finish_reason/i.test(message)) {
+    return 'La imagen no se pudo analizar por las politicas de seguridad del modelo. Prueba con otra foto.';
+  }
+  if (/timeout|ETIMEDOUT|aborted|network/i.test(message)) {
+    return 'La conexion ha tardado demasiado. Comprueba tu red e intentalo de nuevo.';
+  }
+  if (/fetch failed|ENOTFOUND/i.test(message)) {
+    return 'No pudimos contactar con el servicio de IA. Intentalo de nuevo en unos segundos.';
+  }
+
+  // Errores propios ya redactados (assertTrustedImageUrl / downloadImageAsBase64).
+  return message;
+}
+
+/**
+ * Punto de entrada: recibe la URL publica de la foto y devuelve ingredientes
+ * + recetas. Nunca lanza hacia el cliente: siempre devuelve un objeto con
+ * `ok`, para que la UI pueda pintar un estado de error amable.
+ */
+export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResult> {
+  try {
+    const trustedUrl = assertTrustedImageUrl(imageUrl);
+
+    // 1) Descargamos la foto una sola vez y la preparamos para Gemini.
+    const image = await downloadImageAsBase64(trustedUrl);
+
+    // 2) Gemini #1: "que comida hay aqui" (vision -> lista de ingredientes).
+    const ingredients = await extractIngredientsFromImage(image);
+
+    if (ingredients.length === 0) {
+      return {
+        ok: false,
+        error:
+          'No hemos reconocido ningun ingrediente comestible en la foto. Intenta acercarte un poco ' +
+          'mas a los alimentos y evitar objetos que tapen la comida.',
+      };
+    }
+
+    // 3) Gemini #2: "que cocino con esto" (lista -> recetas).
+    const recipes = await suggestRecipesFromIngredients(ingredients);
+
+    if (recipes.length === 0) {
+      return {
+        ok: false,
+        error:
+          'Hemos visto ingredientes, pero no se nos ocurre ninguna receta coherente con ellos. ' +
+          'Prueba con una foto en la que se vea mas variedad.',
+      };
+    }
+
+    return { ok: true, imageUrl, ingredients, recipes };
+  } catch (error) {
+    // Log completo en el servidor (Vercel -> Logs) para poder depurar.
+    console.error('[analyzeFridgeImage] error:', error);
+    return { ok: false, error: toFriendlyMessage(error) };
+  }
+}
+

@@ -1,0 +1,409 @@
+import {
+  GoogleGenerativeAI,
+  SchemaType,
+  type GenerationConfig,
+  type GenerativeModel,
+  type Schema,
+} from '@google/generative-ai';
+import type { Recipe } from './types';
+
+/**
+ * ===========================================================================
+ *  lib/gemini.ts - capa de IA de Nevera
+ * ===========================================================================
+ * Este archivo SOLO se importa desde el servidor (app/actions.ts).
+ * La API key vive en GEMINI_API_KEY (sin prefijo NEXT_PUBLIC_), asi que si
+ * alguien intenta importarlo desde un componente de cliente la variable no
+ * existira en el bundle y fallara de forma segura.
+ *
+ * Hacemos DOS llamadas al modelo en lugar de una sola peticion "todo en uno":
+ *
+ *   Imagen --(1) extraer ingredientes--> ["tomate", "huevos", ...]
+ *              |
+ *              +--(2) sugerir recetas--> [{ title, ingredientsUsed, steps }, ...]
+ *
+ * POR QUE DOS LLAMADAS:
+ *  - Cada prompt tiene UNA sola responsabilidad -> menos alucinaciones.
+ *  - El paso (1) es "percepcion" (temperatura baja, vocabulario cerrado).
+ *    El paso (2) es "creatividad" (temperatura mas alta, ya no mira la imagen).
+ *  - Nos deja mostrar al usuario "estos son los ingredientes que he visto",
+ *    que es justo la promesa del producto (trazabilidad).
+ *  - El coste extra es minimo (la segunda llamada no lleva imagen).
+ * ===========================================================================
+ */
+
+/** Modelo elegido: rapido, barato y con capa gratuita generosa para el MVP. */
+export const GEMINI_MODEL = 'gemini-2.0-flash';
+
+/** Limites de seguridad para no gastar tokens con respuestas desbocadas. */
+const MAX_INGREDIENTS = 30;
+const MAX_RECIPES = 5;
+const MIN_RECIPES = 3;
+
+/**
+ * Cliente singleton (mismo razonamiento que en supabaseClient.ts):
+ * lo creamos la primera vez que se usa para poder dar un error claro si falta
+ * la clave, sin romper el build de Next.js cuando todavia no hay .env.local.
+ */
+let cachedClient: GoogleGenerativeAI | null = null;
+
+function getGeminiClient(): GoogleGenerativeAI {
+  if (cachedClient) return cachedClient;
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'Falta GEMINI_API_KEY. Anade la clave de Google AI Studio en .env.local y reinicia el servidor.',
+    );
+  }
+
+  cachedClient = new GoogleGenerativeAI(apiKey);
+  return cachedClient;
+}
+
+/* ------------------------------------------------------------------------- *
+ * ESQUEMAS DE SALIDA (structured output)
+ * ------------------------------------------------------------------------- *
+ * Gemini 2.0 Flash soporta "controlled generation": le pasamos el esquema
+ * OpenAPI-subset de la respuesta esperada y el modelo esta OBLIGADO a
+ * producir algo que lo cumpla. Es la forma mas fiable de obtener JSON valido.
+ *
+ * Detalle importante: el nodo raiz del esquema es siempre un OBJETO (no un
+ * array). Es la restriccion que impone la API y ademas nos deja anadir campos
+ * de diagnostico en el futuro (ej. "confidence") sin romper al cliente.
+ * ------------------------------------------------------------------------- */
+
+const INGREDIENTS_SCHEMA: Schema = {
+  type: SchemaType.OBJECT,
+  description: 'Inventario de ingredientes comestibles detectados en una foto de nevera.',
+  properties: {
+    ingredients: {
+      type: SchemaType.ARRAY,
+      description:
+        'Ingredientes comestibles visibles, en espanol, en singular, en minusculas y sin marcas. ' +
+        'Vacio si no se ve ningun alimento.',
+      items: { type: SchemaType.STRING },
+    },
+  },
+  // 'required' hace que la clave exista siempre: si no hay comida queremos un
+  // array vacio, no un JSON sin la clave (eso romperia el parseo).
+  required: ['ingredients'],
+};
+
+const RECIPES_SCHEMA: Schema = {
+  type: SchemaType.OBJECT,
+  description: 'Lista de recetas sencillas que usan un inventario de ingredientes dado.',
+  properties: {
+    recipes: {
+      type: SchemaType.ARRAY,
+      description: `Entre ${MIN_RECIPES} y ${MAX_RECIPES} recetas realistas y rapidas.`,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          title: {
+            type: SchemaType.STRING,
+            description: 'Nombre corto y apetecible de la receta, en espanol.',
+          },
+          summary: {
+            type: SchemaType.STRING,
+            description: 'Una sola frase (max. 20 palabras) explicando que se consigue.',
+          },
+          ingredientsUsed: {
+            type: SchemaType.ARRAY,
+            description:
+              'Subconjunto EXACTO del inventario recibido (copia los mismos strings). ' +
+              'No inventes ingredientes nuevos.',
+            items: { type: SchemaType.STRING },
+          },
+          steps: {
+            type: SchemaType.ARRAY,
+            description: 'De 2 a 5 pasos muy breves, en orden, max. 25 palabras por paso.',
+            items: { type: SchemaType.STRING },
+          },
+        },
+        required: ['title', 'summary', 'ingredientsUsed', 'steps'],
+      },
+    },
+  },
+  required: ['recipes'],
+};
+
+/* ------------------------------------------------------------------------- *
+ * PROMPTS  (la pieza mas delicada del MVP)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * PROMPT 1 - VISION / EXTRACCION DE INGREDIENTES
+ *
+ * Un modelo multimodal, si le das manga ancha, te describe la foto entera:
+ * "una nevera blanca con un mando de television encima, un tarro de cristal,
+ * una botella de agua...". Todo eso envenena el paso 2 (recetas con "mando").
+ * Por eso el prompt es tan explicito y repetitivo:
+ *
+ *  1. Rol claro: "inventario de alimentos", no "describe la imagen".
+ *  2. Lista BLANCA de categorias comestibles y lista NEGRA de lo que debe
+ *     ignorar (electrodomesticos, utensilios, envases, personas, mandos...).
+ *  3. "Si dudas, NO lo incluyas" -> sesga hacia falsos negativos. Preferimos
+ *     perder un ingrediente a cocinar con un invento.
+ *  4. Normalizacion: singular, minusculas, sin marca ni cantidad. Asi
+ *     "Tomates Cherry" y "tomate" colapsan y el prompt 2 compara facil.
+ *  5. Se prohibe inventar: solo lo VISIBLE. Sin esto, Gemini "completa" una
+ *     nevera tipica con leche y huevos que no estan en la foto.
+ *  6. Formato JSON con una unica clave ("ingredients") para que el parseo sea
+ *     trivial y para que el modelo no se escape con prosa o vinetas, que
+ *     romperian JSON.parse.
+ *
+ * MEJORAS POSIBLES (documentadas a proposito para la siguiente iteracion):
+ *  - Ya usamos responseMimeType: "application/json" + responseSchema, que es
+ *    la mejor garantia de JSON valido que ofrece Gemini.
+ *  - Se podria pedir tambien "confidence" por ingrediente y filtrar < 0.5
+ *    antes de generar recetas (evita que un objeto dudoso acabe en un plato).
+ *  - Con neveras muy llenas, mandar la imagen por regiones (crop) mejora el
+ *    recall, igual que subir la resolucion (mediaResolution: HIGH).
+ *  - Un "few-shot" con 2-3 ejemplos de fotos dificiles suele bajar mucho la
+ *    tasa de falsos positivos en objetos de cocina.
+ */
+const INGREDIENTS_PROMPT = `Eres un asistente experto en inventario de alimentos. Analiza la imagen y devuelve UNICAMENTE los ingredientes comestibles que ves.
+
+REGLA PRINCIPAL: la imagen se ha tomado dentro de una cocina o nevera. La mayoria de los objetos NO son comida. Tu trabajo es separar el alimento del ruido.
+
+INCLUYE solo:
+- Frutas, verduras y hortalizas.
+- Carnes, pescados y mariscos.
+- Lacteos y derivados (leche, yogur, queso, mantequilla, huevos).
+- Pan, pasta, arroz, legumbres y cereales.
+- Salsas, conservas, bebidas y condimentos reconocibles.
+- Sobras o platos ya cocinados, si se identifican con claridad.
+
+EXCLUYE siempre (aunque aparezcan en la foto):
+- Electrodomesticos y sus partes (nevera, microondas, horno, vitroceramica, filtro).
+- Utensilios y menaje (platos, vasos, tuppers vacios, cubiertos, tablas, sartenes, mandos de television).
+- Envases, bolsas, film, etiquetas, imanes, papeles, trapos, plantas decorativas.
+- Personas, mascotas, manos, muebles y cualquier cosa que no se coma.
+- Agua del grifo, hielo o condimentos que no se vean.
+
+REGLAS DE SALIDA:
+1. Solo lo que se VE de forma clara. No completes la lista con lo que "suele haber" en una nevera. Si dudas, NO lo incluyas.
+2. Un ingrediente por elemento, en singular, en minusculas y en espanol.
+3. Sin cantidades, sin marcas, sin adjetivos de estado ("abierto", "medio"), sin envases.
+4. No repitas el mismo ingrediente con nombres distintos.
+5. Maximo ${MAX_INGREDIENTS} ingredientes, los mas evidentes primero.
+6. Si no hay ningun alimento visible, devuelve una lista vacia.
+
+Responde SOLO con un objeto JSON con esta forma exacta, sin texto adicional:
+{"ingredients": ["ingrediente1", "ingrediente2"]}`;
+
+/**
+ * PROMPT 2 - GENERACION DE RECETAS
+ *
+ * Aqui ya no hay imagen: el modelo solo ve el inventario. Lo importante es
+ * evitar dos alucinaciones tipicas:
+ *   a) Recetas que necesitan media despensa ("paella" con 3 ingredientes).
+ *   b) Ingredientes inventados en "ingredientsUsed", que romperian la promesa
+ *      del producto: "esto se hace con lo que tengo en la foto".
+ *
+ * Como lo atajamos:
+ *  - Declaramos explicitos los BASICOS DE DESPENSA (agua, sal, aceite,
+ *    pimienta): ninguna receta real funciona sin ellos y todo el mundo los
+ *    tiene. Cualquier otro extra debe marcarse como opcional en "summary".
+ *  - Pedimos pocas recetas (3): es el numero que un humano compara en el movil
+ *    sin aburrirse.
+ *  - "steps" cortos y accionables: se leen con las manos manchadas.
+ *  - De nuevo JSON + responseSchema: la UI hace .map() sin heuristicas.
+ *
+ * MEJORAS POSIBLES:
+ *  - Pasar tambien los "utensilios disponibles" para filtrar recetas de horno.
+ *  - Pedir un campo "missing" (lo que falta) y pintarlo como "te falta: oregano".
+ *  - Usar streaming para mostrar la primera receta antes de terminar.
+ */
+function buildRecipesPrompt(ingredients: string[]): string {
+  const inventory = ingredients.map((item) => `- ${item}`).join('\n');
+
+  return `Eres un chef creativo, practico y honesto. Cocinas con lo que hay: nunca pides una compra grande.
+
+INVENTARIO DISPONIBLE (lo unico con lo que cuenta el usuario):
+${inventory}
+
+TAREA: propon ${MIN_RECIPES} recetas realistas y sencillas que se puedan preparar principalmente con ese inventario.
+
+REGLAS:
+1. Cada receta debe usar al menos 2 ingredientes del inventario. Ninguna puede necesitar mas de 4 ingredientes externos.
+2. Considera basicos de despensa disponibles siempre: agua, sal, aceite, pimienta. No hace falta listarlos.
+3. Si una receta mejora con algo que NO esta en el inventario (ej. oregano, limon), puedes mencionarlo en "summary" como opcional. Nunca lo inventes dentro de "ingredientsUsed".
+4. "ingredientsUsed" debe contener SOLO strings copiados literalmente del inventario, tal cual aparecen en la lista de arriba.
+5. Las recetas tienen que ser distintas entre si (no tres variantes del mismo plato) y aptas para una comida diaria.
+6. Ordena de mas rapida o sencilla a mas elaborada.
+7. Pasos muy breves y en imperativo: maximo 5 pasos, maximo 25 palabras por paso.
+8. Escribe todo en espanol de Espana, con tono cercano y sin florituras.
+9. Si el inventario no permite ninguna receta coherente, devuelve la lista de recetas vacia.
+
+Responde SOLO con un objeto JSON con esta forma exacta, sin texto adicional:
+{"recipes": [{"title": "string", "summary": "string", "ingredientsUsed": ["..."], "steps": ["..."]}]}`;
+}
+
+/* ------------------------------------------------------------------------- *
+ * UTILIDADES DE PARSEO Y NORMALIZACION
+ * ------------------------------------------------------------------------- *
+ * Aunque responseMimeType + responseSchema deberian garantizar JSON valido,
+ * nunca nos fiamos al 100% de una respuesta de red: validamos la forma en
+ * tiempo de ejecucion. Es mucho mas barato que un crash en produccion.
+ * ------------------------------------------------------------------------- */
+
+/** Extrae JSON de un texto, tolerando ```json ... ``` por si acaso. */
+function parseJsonLoosely(raw: string): unknown {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?/i, '')
+    .replace(/```$/i, '')
+    .trim();
+
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Ultimo recurso: recortar desde el primer { o [ hasta el ultimo } o ].
+    const start = cleaned.search(/[{[]/);
+    const end = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Gemini devolvio una respuesta que no es JSON valido.');
+  }
+}
+
+function toStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
+
+/** Limpia, normaliza y deduplica la lista de ingredientes. */
+function normalizeIngredients(value: unknown): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of toStringList(value)) {
+    const clean = raw
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .replace(/^[-*•\d.\s]+/, '')
+      .trim();
+
+    if (!clean || clean.length > 40) continue;
+
+    // Deduplicado tolerante: "tomates" y "tomate" cuentan como el mismo.
+    const key = clean.replace(/s$/, '');
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= MAX_INGREDIENTS) break;
+  }
+
+  return result;
+}
+
+/** Valida y normaliza la lista de recetas devuelta por el modelo. */
+function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
+  if (!Array.isArray(value)) return [];
+
+  const knownIngredients = new Set(ingredients);
+  const recipes: Recipe[] = [];
+
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Record<string, unknown>;
+
+    const title = typeof candidate.title === 'string' ? candidate.title.trim() : '';
+    const steps = toStringList(candidate.steps)
+      .map((step) => step.trim())
+      .filter(Boolean);
+
+    if (!title || steps.length === 0) continue;
+
+    // Nos quedamos SOLO con ingredientes que existen en el inventario.
+    // Defensa en profundidad: el prompt ya lo prohibe, esto lo garantiza.
+    const ingredientsUsed = toStringList(candidate.ingredientsUsed)
+      .map((entry) => entry.toLowerCase().trim())
+      .filter((entry) => knownIngredients.has(entry));
+
+    recipes.push({
+      title,
+      summary: typeof candidate.summary === 'string' ? candidate.summary.trim() : '',
+      ingredientsUsed: ingredientsUsed.length > 0 ? ingredientsUsed : ingredients.slice(0, 3),
+      steps: steps.slice(0, 5),
+    });
+
+    if (recipes.length >= MAX_RECIPES) break;
+  }
+
+  return recipes;
+}
+
+/** Configuracion comun de generacion: JSON forzado + esquema + temperatura. */
+function generationConfig(schema: Schema, temperature: number): GenerationConfig {
+  return {
+    // 1) Le pedimos JSON y solo JSON. Con esta opcion Gemini no puede devolver
+    //    markdown ni prosa, que es lo que suele romper JSON.parse.
+    responseMimeType: 'application/json',
+    // 2) Y ademas le damos la forma exacta. Juntas son la garantia mas fuerte
+    //    de que el payload encaja con lo que espera la UI de React.
+    responseSchema: schema,
+    // 3) La temperatura controla el "riesgo": bajisima para percibir objetos,
+    //    media-baja para inventar recetas sin desvariar.
+    temperature,
+    // 4) Tope de tokens: evita respuestas eternas (coste) y cuelgues.
+    maxOutputTokens: 2048,
+  };
+}
+
+function getModel(schema: Schema, temperature: number): GenerativeModel {
+  return getGeminiClient().getGenerativeModel({
+    model: GEMINI_MODEL,
+    generationConfig: generationConfig(schema, temperature),
+  });
+}
+
+/* ------------------------------------------------------------------------- *
+ * API PUBLICA DEL MODULO
+ * ------------------------------------------------------------------------- */
+
+/**
+ * PASO 1: imagen -> ingredientes.
+ *
+ * Enviamos la imagen como `inlineData` (base64) en lugar de pasarle a Gemini
+ * la URL publica de Supabase. Motivos:
+ *  - Es determinista: no dependemos de que Gemini pueda descargar nuestro
+ *    bucket (firewalls, buckets que pasen a privados, URLs caducadas).
+ *  - Controlamos mimeType y tamano exactos, que es lo que valida la API.
+ *  - Si algun dia el bucket es privado, solo cambia quien descarga la imagen
+ *    (nuestro servidor con una signed URL), no esta llamada.
+ * Alternativa mas ligera (menos bytes en la peticion): `fileData.fileUri` con
+ * la URL publica. Buena idea cuando las fotos empiecen a ser grandes.
+ */
+export async function extractIngredientsFromImage(image: {
+  base64: string;
+  mimeType: string;
+}): Promise<string[]> {
+  const model = getModel(INGREDIENTS_SCHEMA, 0.1);
+
+  const response = await model.generateContent([
+    { inlineData: { data: image.base64, mimeType: image.mimeType } },
+    { text: INGREDIENTS_PROMPT },
+  ]);
+
+  const parsed = parseJsonLoosely(response.response.text()) as { ingredients?: unknown };
+  return normalizeIngredients(parsed?.ingredients);
+}
+
+/**
+ * PASO 2: ingredientes -> recetas.
+ * No se envia imagen: es una llamada de texto pura, mas rapida y barata.
+ */
+export async function suggestRecipesFromIngredients(ingredients: string[]): Promise<Recipe[]> {
+  const model = getModel(RECIPES_SCHEMA, 0.6);
+
+  const response = await model.generateContent([{ text: buildRecipesPrompt(ingredients) }]);
+
+  const parsed = parseJsonLoosely(response.response.text()) as { recipes?: unknown };
+  return normalizeRecipes(parsed?.recipes, ingredients);
+}
+

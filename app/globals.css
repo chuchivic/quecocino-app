@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Estilos globales minimos. Tailwind hace el 95% del trabajo; aqui solo
+ * ajustamos cosas que no se pueden expresar comodamente con utilidades.
+ */
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  /* Fondo calido + texto oscuro: buena legibilidad al aire libre (nevera/cocina) */
+  @apply bg-stone-50 text-stone-900 antialiased;
+  /* Evita el rebote blanco al hacer scroll dentro de una PWA en iOS */
+  overscroll-behavior-y: none;
+}
+
+/* Respetamos a quien prefiere menos movimiento (accesibilidad) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
