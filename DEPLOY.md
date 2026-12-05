@@ -78,8 +78,15 @@ Tres avisos que ahorran disgustos:
 - Las variables `NEXT_PUBLIC_*` se **inyectan en tiempo de build**. Si las cambias,
   hay que hacer *Deployments → ⋯ → Redeploy*, no basta con guardar.
 - **`GEMINI_MODEL` es opcional**: si no la creas, la app usa
-  `gemini-4-hydrogen`. Crearla solo sirve para bajar a `gemini-3.5-flash-lite`
-  (el más barato) sin tocar código.
+  `gemini-4-hydrogen`, que ya está en la **capa gratuita** de Google (no hay
+  factura mientras el proyecto siga en *Free tier*). Crearla solo sirve para
+  bajar a `gemini-3.5-flash-lite` (también gratuita, y la más barata si algún
+  día pasas a pago) sin tocar código.
+- **`GEMINI_FALLBACK_MODEL` también es opcional** y no hace falta crearla: sin
+  ella, la app reintenta una vez con `gemini-3.5-flash-lite` cuando el modelo
+  principal devuelve `429` (cuota gratuita agotada), `404` (modelo retirado) o
+  `503` (saturado). La cuota gratuita es **por modelo**, así que el reintento
+  suele salvar la petición. Pon `off` si algún día quieres desactivarlo.
 
 ---
 
@@ -268,13 +275,28 @@ Detalles que evitan errores de copia:
 3. No hay que habilitar nada más: esa clave sirve para la Gemini API y la app usa
    el modelo `gemini-4-hydrogen` (por defecto en `lib/gemini.ts`).
 
-   > **Modelo: qué poner y qué no.** `gemini-2.0-flash` está **apagado** por Google
-   > (la API responde 404) y `gemini-3.8-flash` está en la lista de modelos a
-   > migrar: su relevo oficial es `gemini-4-hydrogen`. Si quieres el más barato
-   > de todos, define la variable `GEMINI_MODEL=gemini-3.5-flash-lite`
-   > (0,30 / 2,50 USD por millón de tokens frente a 1,50 / 7,50 de Hydrogen).
-   > Para cambiarlo **no hace falta desplegar código**: basta editar la variable
-   > en Vercel y hacer *Redeploy*.
+   > **Modelo: qué poner y qué no.** La app usa `gemini-4-hydrogen` por defecto y
+   > **está incluido en la capa gratuita**: la tabla de precios de Google marca
+   > *Free Tier: Free of charge* en entrada y salida, así que mientras el
+   > proyecto siga en *Free tier* no hay factura. Los 1,50 / 7,50 USD por millón
+   > solo se aplican si algún día pasas a un tier de pago.
+   >
+   > `gemini-2.0-flash` está **apagado** por Google (la API responde 404) y
+   > `gemini-3.8-flash` está en la lista de modelos a migrar: su relevo oficial
+   > es `gemini-4-hydrogen`. `gemini-4-neon` y `gemini-4-carbon` **no tienen capa
+   > gratuita** (solo pago), así que no los uses para este MVP.
+   >
+   > Si quieres el modelo más rápido y el más barato de todos define
+   > `GEMINI_MODEL=gemini-3.5-flash-lite` (también gratuito; 0,30 / 2,50 USD por
+   > millón si algún día pasas a pago). Para cambiarlo **no hace falta desplegar
+   > código**: basta editar la variable en Vercel y hacer *Redeploy*.
+   >
+   > Además, sin configurar nada, la app reintenta una sola vez con
+   > `gemini-3.5-flash-lite` si el modelo principal devuelve `429` (cuota
+   > gratuita agotada), `404` (modelo retirado) o `503` (saturado). La cuota
+   > gratuita se cuenta **por modelo**, así que el reintento suele salvar la
+   > petición; en los logs de Vercel verás
+   > `[gemini] gemini-4-hydrogen fallo (...). Reintentando con gemini-3.5-flash-lite...`.
 4. En esa misma página ves el plan: si dice **Free tier**, tienes cuota gratuita
    con límite por minuto y por día. Un `429` al probar significa «espera un minuto».
 5. Si algún día se filtra: *Delete* la clave y crea otra (en Vercel, actualiza la

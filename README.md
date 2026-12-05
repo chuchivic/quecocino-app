@@ -16,7 +16,7 @@ puedes preparar, indicando qué ingredientes de la foto usa cada una.
 | Framework | Next.js 15 (App Router) + TypeScript | Server Actions = cero boilerplate de API |
 | Estilos | Tailwind CSS 3.4 (mobile-first) | Iterar UI sin salir del JSX |
 | Imágenes | Supabase Storage (bucket público `nevera-images`) | Subida directa desde el navegador, sin backend propio |
-| Visión IA | Google Gemini `gemini-4-hydrogen` (`@google/genai`) | Sucesor de la generación 3.x: rápido, multimodal y con capa gratuita |
+| Visión IA | Google Gemini `gemini-4-hydrogen` (`@google/genai`) | Sucesor de la generación 3.x: rápido, multimodal y **gratuito** (capa *Free tier*), con `gemini-3.5-flash-lite` como respaldo automático si se agota la cuota |
 | Estado | `useState` / `useEffect` | Nada de librerías: el estado vive en la sesión |
 | Auth / BD | **Ninguna** | El MVP es anónimo y sin historial |
 

@@ -34,24 +34,56 @@ import type { Recipe } from './types';
  */
 
 /**
- * MODELO.
+ * MODELO PRINCIPAL.
  *
  * `gemini-4-hydrogen` es el relevo oficial de `gemini-3.8-flash` / `gemini-2.5-flash`
- * (Google retira esas generaciones): rapido, multimodal, disponible en la capa
- * gratuita y a 1,50 / 7,50 USD por millon de tokens (entrada / salida).
+ * (Google retira esas generaciones): rapido, multimodal (texto, imagen, video,
+ * audio, PDF), 1M de contexto y, sobre todo, **incluido en la capa gratuita**.
+ * La tabla de precios de Google marca "Free Tier: Free of charge" tanto en
+ * entrada como en salida; los 1,50 / 7,50 USD por millon solo aplican si el
+ * proyecto pasa a un tier de pago.
  *
  * Alternativas, cambiando solo `GEMINI_MODEL` en Vercel (sin tocar codigo):
- *  - `gemini-3.5-flash-lite` -> el mas economico y el mas rapido
- *    (0,30 / 2,50 USD por millon). Ideal si solo buscas coste minimo.
- *  - `gemini-4-neon` / `gemini-4-carbon` -> mas razonamiento, pero de pago
- *    (sin capa gratuita) y 2-13x mas caros. No los necesitamos para esto.
+ *  - `gemini-3.5-flash-lite` -> TAMBIEN GRATIS, y ademas el mas barato
+ *    (0,30 / 2,50 USD por millon) y el mas rapido. Lo usamos como respaldo
+ *    automatico, ver `DEFAULT_FALLBACK_GEMINI_MODEL`.
+ *  - `gemini-4-neon` / `gemini-4-carbon` -> mas razonamiento, pero NO estan en
+ *    la capa gratuita (solo de pago) y son 2-13x mas caros. No los necesitamos.
  *  - `gemini-2.0-flash` -> APAGADO. No volver a ponerlo: la API devuelve 404.
  *
  * Ojo: los nombres "con punto" (2.5, 3.5, 3.8...) son anteriores a la
  * convencion nueva; los Gemini 4 se llaman por nombre clave (carbon/neon/
  * hydrogen) y no llevan la palabra "flash".
+ *
+ * COSTE REAL DEL MVP: dos llamadas por analisis y salidas de ~1k tokens dejan
+ * el consumo muy por debajo de la cuota gratuita. Mientras el proyecto siga en
+ * Free tier no hay factura; y si algun dia se agota, lo que llega es un 429
+ * ("RESOURCE_EXHAUSTED"), nunca un cargo sorpresa.
  */
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+
+/**
+ * MODELO DE RESPALDO (gratuito tambien).
+ *
+ * La cuota del plan gratuito es POR MODELO y POR PROYECTO. Eso permite un
+ * truco muy util en un MVP sin presupuesto: si el modelo principal devuelve
+ * 429 porque se ha agotado su cupo, reintentar la misma peticion con otro
+ * modelo gratuito suele funcionar porque gasta otro contador.
+ *
+ * Cubre los tres fallos que de verdad hemos visto en este proyecto:
+ *  - 429 RESOURCE_EXHAUSTED -> cuota gratuita agotada (por minuto o por dia).
+ *  - 404 NOT_FOUND -> el modelo desaparece del catalogo. Es exactamente lo que
+ *    paso con `gemini-2.0-flash`: Google lo apago y la app empezo a fallar en
+ *    produccion sin que hubieramos tocado nada.
+ *  - 503 UNAVAILABLE / overloaded -> el modelo esta saturado.
+ *
+ * No cubre errores del prompt (JSON invalido, safety, imagen corrupta): para
+ * esos, reintentar con otro modelo daria el mismo resultado y solo gastaria
+ * cuota. Ver `isFallbackWorthy`.
+ *
+ * Se puede desactivar con `GEMINI_FALLBACK_MODEL=off`.
+ */
+const DEFAULT_FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 /**
  * Modelo efectivo. Se puede sobreescribir con la variable de entorno
@@ -63,8 +95,22 @@ function getModelName(): string {
   return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 }
 
-/** Exportado para que la UI / los logs puedan mostrar que modelo se usa. */
+/**
+ * Respaldo efectivo, o `null` si no hay que reintentar.
+ * Devuelve `null` en dos casos: respaldo desactivado a proposito, o respaldo
+ * igual al principal (reintentar con el mismo modelo repetiria el mismo error).
+ */
+function getFallbackModelName(): string | null {
+  const configured = process.env.GEMINI_FALLBACK_MODEL?.trim();
+  if (configured && /^(off|none|disabled|no)$/i.test(configured)) return null;
+
+  const candidate = configured || DEFAULT_FALLBACK_GEMINI_MODEL;
+  return candidate === getModelName() ? null : candidate;
+}
+
+/** Exportados para que la UI / los logs puedan mostrar que modelos se usan. */
 export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
+export const GEMINI_FALLBACK_MODEL = DEFAULT_FALLBACK_GEMINI_MODEL;
 
 /** Limites de seguridad para no gastar tokens con respuestas desbocadas. */
 const MAX_INGREDIENTS = 30;
@@ -404,6 +450,55 @@ function generationConfig(
 }
 
 /**
+ * Extrae el codigo HTTP de un error del SDK si lo trae.
+ * `@google/genai` lanza `ApiError` con `status` numerico, pero no siempre:
+ * un fallo de red no tiene status. De ahi que tambien miremos el texto.
+ */
+function errorStatus(error: unknown): number | null {
+  if (error && typeof error === 'object') {
+    const candidate = error as { status?: unknown; code?: unknown };
+    if (typeof candidate.status === 'number') return candidate.status;
+    if (typeof candidate.code === 'number') return candidate.code;
+  }
+  return null;
+}
+
+/**
+ * ¿Merece la pena reintentar con otro modelo?
+ *
+ * Solo para fallos del LADO DEL MODELO (cuota, modelo retirado, saturacion).
+ * Nunca para fallos del prompt: si la foto no se deja analizar por safety o el
+ * JSON viene mal, el otro modelo dara el mismo problema y habremos gastado
+ * cuota dos veces.
+ */
+function isFallbackWorthy(error: unknown): boolean {
+  const status = errorStatus(error);
+  if (status === 429 || status === 404 || status === 503) return true;
+
+  const message = error instanceof Error ? error.message : String(error);
+  return /429|RESOURCE_EXHAUSTED|quota|rate limit|404|NOT_FOUND|not found|503|UNAVAILABLE|overloaded/i.test(
+    message,
+  );
+}
+
+/** Una sola llamada al modelo: pide JSON, comprueba que hay texto y lo parsea. */
+async function requestJson(
+  client: GoogleGenAI,
+  model: string,
+  contents: GenerateContentParameters['contents'],
+  config: GenerateContentConfig,
+): Promise<unknown> {
+  const response = await client.models.generateContent({ model, contents, config });
+
+  const text = response.text;
+  if (!text) {
+    throw new Error('Gemini devolvio una respuesta vacia.');
+  }
+
+  return parseJsonLoosely(text);
+}
+
+/**
  * Unica puerta de entrada a la API: pide JSON, lo valida y lo devuelve ya
  * parseado. Centralizarlo aqui hace que anadir un prompt nuevo sea trivial.
  *
@@ -413,6 +508,12 @@ function generationConfig(
  *    `response.text()`. Llamarlo como funcion revienta en tiempo de ejecucion,
  *    y TypeScript no avisa porque `string` es truthy-ish y no es invocable...
  *    por eso lo dejamos escrito aqui.
+ *
+ * RESPALDO GRATUITO: si el modelo principal se queda sin cuota (429) o
+ * desaparece del catalogo (404), reintentamos UNA vez con otro modelo que
+ * tambien esta en la capa gratuita. Se reutiliza exactamente el mismo
+ * contenido y la misma configuracion, asi que la respuesta es equivalente;
+ * solo cambia contra que contador de cuota se factura la peticion.
  */
 async function generateJson(params: {
   contents: GenerateContentParameters['contents'];
@@ -421,19 +522,21 @@ async function generateJson(params: {
   thinkingLevel: ThinkingLevel;
 }): Promise<unknown> {
   const client = getGeminiClient();
+  const config = generationConfig(params.schema, params.temperature, params.thinkingLevel);
 
-  const response = await client.models.generateContent({
-    model: getModelName(),
-    contents: params.contents,
-    config: generationConfig(params.schema, params.temperature, params.thinkingLevel),
-  });
+  const primary = getModelName();
 
-  const text = response.text;
-  if (!text) {
-    throw new Error('Gemini devolvio una respuesta vacia.');
+  try {
+    return await requestJson(client, primary, params.contents, config);
+  } catch (error) {
+    const fallback = getFallbackModelName();
+    if (!fallback || !isFallbackWorthy(error)) throw error;
+
+    const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    console.warn(`[gemini] ${primary} fallo (${reason}). Reintentando con ${fallback}...`);
+
+    return requestJson(client, fallback, params.contents, config);
   }
-
-  return parseJsonLoosely(text);
 }
 
 /* ------------------------------------------------------------------------- *
