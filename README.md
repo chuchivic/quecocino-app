@@ -235,8 +235,18 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
 - **Sin autenticación.** Cualquiera con la URL puede generar recetas.
 - **Sin base de datos ni historial de servidor.** Lo que se guarda vive en el
   navegador del usuario; en otro dispositivo no aparece.
-- **Sin rate limiting.** La clave de Gemini es de quien despliega la app; en
-  producción conviene limitar por IP (Upstash / Vercel KV) para evitar abuso.
+- **Límite de uso en memoria, no exacto.** `lib/limits.ts` corta a **2 análisis
+  cada 10 minutos por IP**, **4 al día por IP** y **10 al día en total**, porque
+  la capa gratuita de Gemini son ~10 análisis/día (20 peticiones, 2 por
+  análisis). El contador vive en la memoria de cada instancia de Vercel, así que
+  con varias instancias o tras un arranque en frío empieza de cero: es un freno
+  real contra un bucle de peticiones, **no** un contador de facturación. Para
+  exactitud haría falta Upstash Redis / Vercel KV.
+- **CSP en modo `Report-Only`.** `next.config.js` ya sirve `nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy` y HSTS, pero la política de
+  contenido se manda solo como aviso: **no bloquea nada todavía**. Cuando la
+  consola del navegador esté limpia, renombra la cabecera a
+  `Content-Security-Policy` y ya tendrás el bloqueo.
 - **Tope de 2,8 MB por foto.** Viene del límite de 4 MB del cuerpo de una
   Server Action (`next.config.js`) y del +33 % de base64. Con la reducción a
   1600 px no se llega ni de lejos; solo afecta a HEIC que el navegador no pueda
@@ -251,7 +261,8 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
 2. Botón "otras ideas" que vuelva a llamar al prompt 2 sin reanalizar la imagen.
 3. "Mi especiero" en `localStorage` + interruptor "sin picante" que entren en el
    prompt: sugerencias que encajen con lo que de verdad hay en casa.
-4. Rate limiting por IP (el paso previo a cualquier difusión).
+4. Rate limiting **compartido** (Upstash Redis / Vercel KV) para que el contador
+   sea exacto entre instancias y sobreviva a los arranques en frío.
 5. Compartir recetas con `navigator.share` (texto plano, sin foto).
 
 ---

@@ -120,6 +120,50 @@ funciona sin errores de configuración.
 
 ---
 
+## 5 bis. Antes de difundir el enlace (30-40 min, 0 €)
+
+Esto **no es código**: son ajustes en Google y Vercel que multiplican la
+capacidad y evitan sustos. Hazlos el día que vayas a compartir la app.
+
+**Capacidad real, para que no haya sorpresas:** la capa gratuita son **20
+peticiones al día por modelo y proyecto**, y un análisis gasta **2** (foto →
+ingredientes, ingredientes → recetas). O sea, **~10 análisis al día en total**,
+no por usuario. Con 5 personas son 2 análisis cada una y el resto del cupo se
+queda para ti. Si quieres el doble de margen:
+
+- [ ] **Clave de producción separada de la de desarrollo.** Crea otro proyecto de
+      Google (`quecocino-prod`) y usa su clave en Vercel. La cuota es *por
+      proyecto*, así que tu `npm run dev` deja de comerse el cupo de producción.
+- [ ] **Tope de RPD puesto a mano** en
+      <https://aistudio.google.com/rate-limit>. No confíes en el valor por
+      defecto: deja escrito cuántas peticiones/día quieres como máximo.
+- [ ] **Restringe la clave** a `generativelanguage.googleapis.com` (*API
+      restrictions* en Google Cloud). Si se filtra, no sirve para nada más.
+- [ ] **Alertas de presupuesto** en Google Cloud Billing: 1 € y 5 €. Aunque sigas
+      en Free tier, si algún día activas facturación **Google NO pone tope de
+      gasto por defecto**: sin tope, un bucle cuesta dinero de verdad.
+- [ ] **Deployment Protection** en Vercel (`ssoProtection`): público si lo
+      difundes, protegido si es solo para ti.
+- [ ] **Confirma el modelo de respaldo**: `node scripts/gemini-check.mjs --probe`
+      después del reset de cuota. `gemini-3.5-flash-lite` tiene contador propio
+      y dobla la capacidad, pero solo si de verdad tiene cupo ese día.
+
+La app ya frena por sí misma a **2 análisis / 10 min por IP**, **4 al día por IP**
+y **10 al día en total** (`lib/limits.ts`), así que un bucle no puede vaciarte el
+día. Lo que ese límite **no** puede hacer es darte más cuota: eso es lo de arriba.
+
+**Si la clave se filtra** (runbook, en este orden):
+
+1. **Revócala** en <https://aistudio.google.com/app/apikey> (revocar, no borrar:
+   así conservas el histórico).
+2. Crea una nueva y actualiza `GEMINI_API_KEY` en Vercel (*Settings → Environment
+   Variables*, los tres entornos).
+3. **Redeploy** (*Deployments → ⋯ → Redeploy*). Las variables se inyectan en
+   build: sin redeploy, la app sigue con la clave vieja.
+4. Revisa los logs buscando `[limite]` y `429` para ver si hubo abuso real.
+
+---
+
 ## 6. Cuánto cuesta (y cuándo dejaría de ser gratis)
 
 | Servicio | Plan | Coste | Límite que te afecta |
