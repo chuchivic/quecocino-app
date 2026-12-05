@@ -44,7 +44,7 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
       {recipe.ingredientsUsed.length > 0 ? (
         <section className="mt-4">
           <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-            Usa de tu nevera
+            Usa lo que tienes
           </h4>
           <ul className="mt-2 flex flex-wrap gap-2">
             {recipe.ingredientsUsed.map((ingredient) => (

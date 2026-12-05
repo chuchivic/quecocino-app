@@ -5,7 +5,7 @@ import type { AnalyzeResult } from '@/lib/types';
 
 /**
  * ===========================================================================
- *  app/actions.ts - Server Action "analizar nevera"
+ *  app/actions.ts - Server Action "analizar foto de ingredientes"
  * ===========================================================================
  * POR QUE UNA SERVER ACTION Y NO UNA API ROUTE:
  *  - El cliente la importa y la llama como una funcion async normal, sin
@@ -16,7 +16,8 @@ import type { AnalyzeResult } from '@/lib/types';
  * Si algun dia hay que consumirla desde fuera (app nativa), basta envolverla
  * en un route handler que llame a esta misma funcion.
  *
- * FLUJO COMPLETO:
+ * FLUJO COMPLETO (sin cambios; solo se amplio el alcance de la foto: vale
+ * cualquier foto de ingredientes, no solo el interior de una nevera):
  *   navegador --(sube foto)--> Supabase Storage --> URL publica
  *   navegador --(analyzeFridgeImage(url))--> esta accion --> Gemini x2
  *   esta accion --(AnalyzeResult)--> navegador --> tarjetas de recetas
@@ -174,11 +175,11 @@ export async function analyzeFridgeImage(imageUrl: string): Promise<AnalyzeResul
     const ingredients = await extractIngredientsFromImage(image, { deadline });
 
     if (ingredients.length === 0) {
+      // Cortocircuito importante: si no hay ingredientes NO llamamos al prompt
+      // de recetas (gastaria cuota para devolver una lista vacia igualmente).
       return {
         ok: false,
-        error:
-          'No hemos reconocido ningun ingrediente comestible en la foto. Intenta acercarte un poco ' +
-          'mas a los alimentos y evitar objetos que tapen la comida.',
+        error: 'No he detectado ingredientes en la foto. Prueba con otra donde se vean bien los alimentos.',
       };
     }
 

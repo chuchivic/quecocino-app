@@ -1,4 +1,4 @@
-# Desplegar Nevera gratis (Vercel + Supabase + Gemini)
+# Desplegar QuéCocino gratis (Vercel + Supabase + Gemini)
 
 Guía corta, en orden, con una comprobación al final de cada bloque. Tiempo total
 la primera vez: **20-30 minutos**, y el coste es **0 €** (planes gratuitos).
@@ -31,7 +31,7 @@ Vercel despliega desde un repo Git, y este proyecto **todavía no tiene `.git`**
 cd nevera
 git init
 git add .
-git commit -m "Nevera MVP"
+git commit -m "QuéCocino MVP"
 git branch -M main
 git remote add origin https://github.com/TU_USUARIO/nevera.git
 git push -u origin main
@@ -112,7 +112,7 @@ configuración de Supabase.
 
 ## 5. Verificación post-deploy (5 min)
 
-- [ ] `https://TU-APP.vercel.app/` carga con el título «Nevera»
+- [ ] `https://TU-APP.vercel.app/` carga con el título «QuéCocino»
 - [ ] `/manifest.json` devuelve 200 y `/sw.js` devuelve 200
 - [ ] DevTools → *Application → Manifest*: nombre, `theme-color` e iconos 192/512
 - [ ] Subir una foto → aparecen ingredientes y 3 recetas
@@ -224,7 +224,7 @@ sirve para validar la idea sin cuenta en ningún sitio.
 | `new row violates row-level security policy` solo en producción | El bucket de producción no tiene la policy de INSERT | Ejecuta `supabase/storage-policies.sql` en ese proyecto |
 | La cámara no se abre en el móvil | Estás entrando por `http://` o por la IP de la LAN | Usa la URL `https://…vercel.app` |
 | `504 Gateway Timeout` al analizar | La región de funciones está lejos o Gemini tarda | Cambia *Function Region* a `fra1`/`cdg1`; el tiempo de la función ya está subido a 60 s en `app/layout.tsx` (`maxDuration`) |
-| Se queda en «Mirando dentro de tu nevera…» y no termina nunca | La función moría por el `maxDuration` por defecto (10 s) antes de que Gemini respondiera | Ya corregido en el código: 60 s en `app/layout.tsx`, presupuesto de 45 s en `app/actions.ts` y 20 s por intento en `lib/gemini.ts`. Si aún así pasa, mira *Logs* y revisa la *Function Region* |
+| Se queda en «Analizando ingredientes…» y no termina nunca | La función moría por el `maxDuration` por defecto (10 s) antes de que Gemini respondiera | Ya corregido en el código: 60 s en `app/layout.tsx`, presupuesto de 45 s en `app/actions.ts` y 20 s por intento en `lib/gemini.ts`. Si aún así pasa, mira *Logs* y revisa la *Function Region* |
 | Log `503 UNAVAILABLE ... high demand` seguido de `Reintentando con gemini-3.5-flash-lite` | El modelo gratuito está saturado un momento (normal en Free tier) | Nada que hacer: es el respaldo automático. Si el respaldo también falla, la UI muestra «Gemini está saturado» y basta reintentar |
 | `429` de Gemini | Cuota gratuita por minuto agotada | Espera un minuto o activa facturación |
 | Las fotos se acumulan y crece el uso de Storage | El cron de limpieza no está corriendo | Revisa la pestaña *Actions* y los secrets (§7) |
@@ -346,7 +346,7 @@ Git: `git --version`.
 cd "C:\Users\chuchivic\.cline\data\workspaces\chat\nevera"
 git init
 git add .
-git commit -m "Nevera MVP"
+git commit -m "QuéCocino MVP"
 git branch -M main
 git remote add origin https://github.com/TU_USUARIO/nevera.git
 git push -u origin main

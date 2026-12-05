@@ -1,8 +1,8 @@
 {
-  "name": "nevera",
+  "name": "quecocino",
   "version": "0.1.0",
   "private": true,
-  "description": "Nevera - sube una foto de tu nevera y descubre que puedes cocinar hoy (MVP)",
+  "description": "QueCocino - sube una foto de tus ingredientes y descubre que puedes cocinar hoy (MVP)",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

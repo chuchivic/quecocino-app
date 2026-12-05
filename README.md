@@ -1,8 +1,9 @@
-# Nevera · ¿Qué cocino hoy?
+# QuéCocino · Recetas con lo que tienes
 
 MVP de una PWA que resuelve un micro-dolor diario: **decidir qué cocinar con lo
-que hay en casa**. Subes una foto de tu nevera y la app te devuelve 3 recetas que
-puedes preparar, indicando qué ingredientes de la foto usa cada una.
+que hay en casa**. Subes una foto de tus ingredientes —nevera, encimera,
+despensa, mesa o mercado— y la app te devuelve 3 recetas que puedes preparar,
+indicando qué ingredientes de la foto usa cada una.
 
 > Fase actual: validar la utilidad de la idea con usuarios reales.
 > Prioridad: **simplicidad y velocidad de iteración**, no optimización.
@@ -141,7 +142,7 @@ npm run dev
 # http://localhost:3000
 ```
 
-Prueba con una foto real de tu nevera (mejor con luz y con la puerta abierta).
+Prueba con una foto real de tus ingredientes (nevera, encimera o despensa; mejor con luz).
 
 ### 3.7 Comprobar que todo compila
 

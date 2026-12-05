@@ -10,7 +10,7 @@ import type { Recipe } from './types';
 
 /**
  * ===========================================================================
- *  lib/gemini.ts - capa de IA de Nevera
+ *  lib/gemini.ts - capa de IA de QueCocino
  * ===========================================================================
  * Este archivo SOLO se importa desde el servidor (app/actions.ts).
  * La API key vive en GEMINI_API_KEY (sin prefijo NEXT_PUBLIC_), asi que si
@@ -123,7 +123,7 @@ const MIN_RECIPES = 3;
  * Una funcion serverless de Vercel se corta al llegar a su limite (`maxDuration`,
  * ver app/layout.tsx). Si Gemini tarda mas que eso, el navegador se queda con la
  * ruleta girando y sin respuesta: ese es justo el sintoma de "se ha quedado
- * pillado mirando dentro de tu nevera". Y en la capa gratuita eso pasa: con el
+ * pillado esperando a Gemini". Y en la capa gratuita eso pasa: con el
  * modelo saturado llega un 503, se reintenta con el respaldo y entre una cosa y
  * otra el tiempo se agota.
  *
@@ -191,7 +191,8 @@ function getGeminiClient(): GoogleGenAI {
 
 const INGREDIENTS_SCHEMA: Schema = {
   type: Type.OBJECT,
-  description: 'Inventario de ingredientes comestibles detectados en una foto de nevera.',
+  description:
+    'Inventario de ingredientes comestibles detectados en una foto (nevera, encimera, despensa, mesa o mercado).',
   properties: {
     ingredients: {
       type: Type.ARRAY,
@@ -216,28 +217,35 @@ const RECIPES_SCHEMA: Schema = {
       items: {
         type: Type.OBJECT,
         properties: {
-          title: {
+          name: {
             type: Type.STRING,
             description: 'Nombre corto y apetecible de la receta, en espanol.',
           },
-          summary: {
-            type: Type.STRING,
-            description: 'Una sola frase (max. 20 palabras) explicando que se consigue.',
-          },
-          ingredientsUsed: {
+          usedIngredients: {
             type: Type.ARRAY,
             description:
               'Subconjunto EXACTO del inventario recibido (copia los mismos strings). ' +
               'No inventes ingredientes nuevos.',
             items: { type: Type.STRING },
           },
+          optionalIngredients: {
+            type: Type.ARRAY,
+            description:
+              'Ingredientes extra que NO estan en el inventario y que mejorarian la receta. ' +
+              'Manten la lista minima (0-4). Vacia si no hace falta nada mas.',
+            items: { type: Type.STRING },
+          },
+          summary: {
+            type: Type.STRING,
+            description: 'Una sola frase (max. 20 palabras) explicando que se consigue.',
+          },
           steps: {
             type: Type.ARRAY,
-            description: 'De 2 a 5 pasos muy breves, en orden, max. 25 palabras por paso.',
+            description: 'De 2 a 6 pasos muy breves, en orden, max. 25 palabras por paso.',
             items: { type: Type.STRING },
           },
         },
-        required: ['title', 'summary', 'ingredientsUsed', 'steps'],
+        required: ['name', 'usedIngredients', 'optionalIngredients', 'steps'],
       },
     },
   },
@@ -251,63 +259,31 @@ const RECIPES_SCHEMA: Schema = {
 /**
  * PROMPT 1 - VISION / EXTRACCION DE INGREDIENTES
  *
- * Un modelo multimodal, si le das manga ancha, te describe la foto entera:
- * "una nevera blanca con un mando de television encima, un tarro de cristal,
- * una botella de agua...". Todo eso envenena el paso 2 (recetas con "mando").
- * Por eso el prompt es tan explicito y repetitivo:
+ * ALCANCE DEL PRODUCTO: "QueCocino" no asume nevera. Una foto puede ser la
+ * encimera, la despensa, la mesa del mercado o una bolsa de la compra, asi que
+ * el prompt habla de ingredientes "esten donde esten" en lugar de pedir una
+ * nevera.
  *
- *  1. Rol claro: "inventario de alimentos", no "describe la imagen".
- *  2. Lista BLANCA de categorias comestibles y lista NEGRA de lo que debe
- *     ignorar (electrodomesticos, utensilios, envases, personas, mandos...).
- *  3. "Si dudas, NO lo incluyas" -> sesga hacia falsos negativos. Preferimos
- *     perder un ingrediente a cocinar con un invento.
- *  4. Normalizacion: singular, minusculas, sin marca ni cantidad. Asi
- *     "Tomates Cherry" y "tomate" colapsan y el prompt 2 compara facil.
- *  5. Se prohibe inventar: solo lo VISIBLE. Sin esto, Gemini "completa" una
- *     nevera tipica con leche y huevos que no estan en la foto.
- *  6. Formato JSON con una unica clave ("ingredients") para que el parseo sea
- *     trivial y para que el modelo no se escape con prosa o vinetas, que
- *     romperian JSON.parse.
+ * El riesgo no cambia: un modelo multimodal, si le das manga ancha, describe
+ * la foto entera ("una encimera con un mando de television y un tarro"). Eso
+ * envenena el paso 2 (recetas con "mando"), asi que el prompt delimita lo que
+ * SI es comida, prohibe inventar y exige JSON estricto.
+ *
+ * Lo que el prompt YA NO hace es normalizar la salida (singular, minusculas,
+ * sin marcas, deduplicado, tope de ingredientes): de eso se encarga
+ * `normalizeIngredients` en codigo, que es determinista y no depende de que el
+ * modelo obedezca. El prompt solo pide la forma JSON, y `responseSchema` la
+ * impone de todas formas (ver `generationConfig`).
  *
  * MEJORAS POSIBLES (documentadas a proposito para la siguiente iteracion):
- *  - Ya usamos responseMimeType: "application/json" + responseSchema, que es
- *    la mejor garantia de JSON valido que ofrece Gemini.
  *  - Se podria pedir tambien "confidence" por ingrediente y filtrar < 0.5
  *    antes de generar recetas (evita que un objeto dudoso acabe en un plato).
- *  - Con neveras muy llenas, mandar la imagen por regiones (crop) mejora el
+ *  - Con fotos muy llenas, mandar la imagen por regiones (crop) mejora el
  *    recall, igual que subir la resolucion (mediaResolution: HIGH).
  *  - Un "few-shot" con 2-3 ejemplos de fotos dificiles suele bajar mucho la
  *    tasa de falsos positivos en objetos de cocina.
  */
-const INGREDIENTS_PROMPT = `Eres un asistente experto en inventario de alimentos. Analiza la imagen y devuelve UNICAMENTE los ingredientes comestibles que ves.
-
-REGLA PRINCIPAL: la imagen se ha tomado dentro de una cocina o nevera. La mayoria de los objetos NO son comida. Tu trabajo es separar el alimento del ruido.
-
-INCLUYE solo:
-- Frutas, verduras y hortalizas.
-- Carnes, pescados y mariscos.
-- Lacteos y derivados (leche, yogur, queso, mantequilla, huevos).
-- Pan, pasta, arroz, legumbres y cereales.
-- Salsas, conservas, bebidas y condimentos reconocibles.
-- Sobras o platos ya cocinados, si se identifican con claridad.
-
-EXCLUYE siempre (aunque aparezcan en la foto):
-- Electrodomesticos y sus partes (nevera, microondas, horno, vitroceramica, filtro).
-- Utensilios y menaje (platos, vasos, tuppers vacios, cubiertos, tablas, sartenes, mandos de television).
-- Envases, bolsas, film, etiquetas, imanes, papeles, trapos, plantas decorativas.
-- Personas, mascotas, manos, muebles y cualquier cosa que no se coma.
-- Agua del grifo, hielo o condimentos que no se vean.
-
-REGLAS DE SALIDA:
-1. Solo lo que se VE de forma clara. No completes la lista con lo que "suele haber" en una nevera. Si dudas, NO lo incluyas.
-2. Un ingrediente por elemento, en singular, en minusculas y en espanol.
-3. Sin cantidades, sin marcas, sin adjetivos de estado ("abierto", "medio"), sin envases.
-4. No repitas el mismo ingrediente con nombres distintos.
-5. Maximo ${MAX_INGREDIENTS} ingredientes, los mas evidentes primero.
-6. Si no hay ningun alimento visible, devuelve una lista vacia.
-
-Responde SOLO con un objeto JSON con esta forma exacta, sin texto adicional:
-{"ingredients": ["ingrediente1", "ingrediente2"]}`;
+const INGREDIENTS_PROMPT = `Analiza esta imagen. Identifica ÚNICAMENTE los ingredientes comestibles que aparecen, ya estén crudos, envasados o preparados, y sin importar dónde estén colocados (nevera, encimera, mesa, despensa, mercado, etc.). Incluye frutas, verduras, carnes, pescados, lácteos, huevos, legumbres, cereales, condimentos y especias visibles. Ignora cualquier objeto no comestible (electrodomésticos, utensilios, envases vacíos, mandos, personas, etc.). Si no detectas ningún ingrediente comestible, devuelve una lista vacía. Devuelve la respuesta en JSON estricto con este formato: { "ingredients": ["ingrediente1", "ingrediente2", ...] }. No añadas texto fuera del JSON.`;
 
 /**
  * PROMPT 2 - GENERACION DE RECETAS
@@ -315,46 +291,32 @@ Responde SOLO con un objeto JSON con esta forma exacta, sin texto adicional:
  * Aqui ya no hay imagen: el modelo solo ve el inventario. Lo importante es
  * evitar dos alucinaciones tipicas:
  *   a) Recetas que necesitan media despensa ("paella" con 3 ingredientes).
- *   b) Ingredientes inventados en "ingredientsUsed", que romperian la promesa
- *      del producto: "esto se hace con lo que tengo en la foto".
+ *   b) Ingredientes inventados en "usedIngredients", que romperian la promesa
+ *      del producto: "esto se hace con lo que hay en la foto".
  *
- * Como lo atajamos:
- *  - Declaramos explicitos los BASICOS DE DESPENSA (agua, sal, aceite,
- *    pimienta): ninguna receta real funciona sin ellos y todo el mundo los
- *    tiene. Cualquier otro extra debe marcarse como opcional en "summary".
- *  - Pedimos pocas recetas (3): es el numero que un humano compara en el movil
- *    sin aburrirse.
- *  - "steps" cortos y accionables: se leen con las manos manchadas.
- *  - De nuevo JSON + responseSchema: la UI hace .map() sin heuristicas.
+ * El prompt es deliberadamente CORTO y generico (chef creativo y practico,
+ * maximo 6 pasos) para que valga con cualquier inventario: nevera, despensa,
+ * compra del mercado... La separacion entre lo que hay y lo que falta vive en
+ * el contrato JSON:
+ *  - "usedIngredients": subconjunto LITERAL del inventario (lo que ya tienes).
+ *  - "optionalIngredients": extras minimos que mejorarian la receta (lo que
+ *    faltaria comprar). Antes esto se mencionaba en prosa dentro de "summary";
+ *    ahora es un campo propio y por tanto se puede pintar sin parsear texto.
+ *
+ * OJO (para quien edite esto): el ejemplo JSON del prompt lista 4 campos, pero
+ * el esquema real anade `summary` como campo OPCIONAL (una frase de gancho que
+ * ya pinta RecipeCard). `responseSchema` manda sobre el ejemplo, asi que el
+ * modelo puede devolverlo; si no lo devuelve, la tarjeta simplemente no muestra
+ * esa linea. El contrato se mantiene tolerante en `normalizeRecipes`.
  *
  * MEJORAS POSIBLES:
  *  - Pasar tambien los "utensilios disponibles" para filtrar recetas de horno.
- *  - Pedir un campo "missing" (lo que falta) y pintarlo como "te falta: oregano".
  *  - Usar streaming para mostrar la primera receta antes de terminar.
  */
 function buildRecipesPrompt(ingredients: string[]): string {
-  const inventory = ingredients.map((item) => `- ${item}`).join('\n');
+  const inventory = ingredients.join(', ');
 
-  return `Eres un chef creativo, practico y honesto. Cocinas con lo que hay: nunca pides una compra grande.
-
-INVENTARIO DISPONIBLE (lo unico con lo que cuenta el usuario):
-${inventory}
-
-TAREA: propon ${MIN_RECIPES} recetas realistas y sencillas que se puedan preparar principalmente con ese inventario.
-
-REGLAS:
-1. Cada receta debe usar al menos 2 ingredientes del inventario. Ninguna puede necesitar mas de 4 ingredientes externos.
-2. Considera basicos de despensa disponibles siempre: agua, sal, aceite, pimienta. No hace falta listarlos.
-3. Si una receta mejora con algo que NO esta en el inventario (ej. oregano, limon), puedes mencionarlo en "summary" como opcional. Nunca lo inventes dentro de "ingredientsUsed".
-4. "ingredientsUsed" debe contener SOLO strings copiados literalmente del inventario, tal cual aparecen en la lista de arriba.
-5. Las recetas tienen que ser distintas entre si (no tres variantes del mismo plato) y aptas para una comida diaria.
-6. Ordena de mas rapida o sencilla a mas elaborada.
-7. Pasos muy breves y en imperativo: maximo 5 pasos, maximo 25 palabras por paso.
-8. Escribe todo en espanol de Espana, con tono cercano y sin florituras.
-9. Si el inventario no permite ninguna receta coherente, devuelve la lista de recetas vacia.
-
-Responde SOLO con un objeto JSON con esta forma exacta, sin texto adicional:
-{"recipes": [{"title": "string", "summary": "string", "ingredientsUsed": ["..."], "steps": ["..."]}]}`;
+  return `Actúa como un chef creativo y práctico. Usando esta lista de ingredientes: ${inventory}. Sugiere ${MIN_RECIPES} recetas sencillas que se puedan preparar principalmente con ellos. Para cada receta indica: nombre, ingredientes de la lista que utiliza, ingredientes extra opcionales (mínimos), y pasos muy breves (máximo 6). Devuelve la respuesta en JSON estricto con este formato: { "recipes": [ { "name": "...", "usedIngredients": ["..."], "optionalIngredients": ["..."], "steps": ["..."] } ] }. No añadas texto fuera del JSON.`;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -428,7 +390,12 @@ function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
     if (!item || typeof item !== 'object') continue;
     const candidate = item as Record<string, unknown>;
 
-    const title = typeof candidate.title === 'string' ? candidate.title.trim() : '';
+    // Contrato nuevo del prompt: "name" / "usedIngredients". Se aceptan los
+    // nombres antiguos ("title" / "ingredientsUsed") por si el modelo, por
+    // costumbre o por el ejemplo de un prompt cacheado, devuelve el formato
+    // viejo: el parseo no depende de que acierte con la clave.
+    const rawName = candidate.name ?? candidate.title;
+    const title = typeof rawName === 'string' ? rawName.trim() : '';
     const steps = toStringList(candidate.steps)
       .map((step) => step.trim())
       .filter(Boolean);
@@ -437,7 +404,7 @@ function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
 
     // Nos quedamos SOLO con ingredientes que existen en el inventario.
     // Defensa en profundidad: el prompt ya lo prohibe, esto lo garantiza.
-    const ingredientsUsed = toStringList(candidate.ingredientsUsed)
+    const ingredientsUsed = toStringList(candidate.usedIngredients ?? candidate.ingredientsUsed)
       .map((entry) => entry.toLowerCase().trim())
       .filter((entry) => knownIngredients.has(entry));
 
@@ -445,7 +412,9 @@ function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
       title,
       summary: typeof candidate.summary === 'string' ? candidate.summary.trim() : '',
       ingredientsUsed: ingredientsUsed.length > 0 ? ingredientsUsed : ingredients.slice(0, 3),
-      steps: steps.slice(0, 5),
+      // El prompt pide "maximo 6 pasos"; el corte en codigo es la red de
+      // seguridad para que la tarjeta no se convierta en un muro de texto.
+      steps: steps.slice(0, 6),
     });
 
     if (recipes.length >= MAX_RECIPES) break;
@@ -490,8 +459,8 @@ function generationConfig(
     //    (1s, 2s, 4s, 8s...) y considera reintentables los 429 y los 5xx. O sea
     //    que un 503 se convertia en ~20 s de espera silenciosa ANTES de llegar a
     //    nuestro respaldo, que a su vez volvia a reintentar 5 veces. Resultado:
-    //    la funcion se moria por tiempo y la app se quedaba "mirando dentro de
-    //    tu nevera" para siempre. Aqui el unico reintento es el nuestro: un
+    //    la funcion se moria por tiempo y la app se quedaba "pillada" para siempre.
+    //    Aqui el unico reintento es el nuestro: un
     //    fallo claro e inmediato y, si toca, cambio de modelo.
     httpOptions: { timeout: timeoutMs, retryOptions: { attempts: 1 } },
   };

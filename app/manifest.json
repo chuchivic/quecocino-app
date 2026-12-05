@@ -1,7 +1,7 @@
 {
-  "name": "Nevera · ¿Qué cocino hoy?",
-  "short_name": "Nevera",
-  "description": "Sube una foto de tu nevera y descubre qué puedes cocinar hoy.",
+  "name": "QuéCocino",
+  "short_name": "QuéCocino",
+  "description": "Recetas con lo que tienes en casa.",
   "lang": "es",
   "dir": "ltr",
   "start_url": "/",

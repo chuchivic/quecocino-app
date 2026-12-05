@@ -37,4 +37,4 @@ export type AnalyzeFailure = {
 export type AnalyzeResult = AnalyzeSuccess | AnalyzeFailure;
 
 /** Estados posibles del flujo de la UI. */
-export type NeveraStatus = 'idle' | 'uploading' | 'analyzing' | 'done' | 'error';
+export type AppStatus = 'idle' | 'uploading' | 'analyzing' | 'done' | 'error';

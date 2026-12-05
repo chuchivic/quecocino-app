@@ -10,8 +10,8 @@ import ServiceWorkerRegister from '@/components/ServiceWorkerRegister';
  * recetas) y en la capa gratuita a veces hay que reintentar con el modelo de
  * respaldo. El limite por defecto depende del plan (en Hobby sin Fluid Compute
  * han llegado a ser 10 s), y cuando la funcion muere a media faena el navegador
- * no recibe respuesta: la UI se queda "pillada" en "Mirando dentro de tu
- * nevera...". 60 s da aire de sobra, encaja con el presupuesto interno del
+ * no recibe respuesta: la UI se queda "pillada" esperando a que conteste el
+ * modelo. 60 s da aire de sobra, encaja con el presupuesto interno del
  * servidor (45 s, ver app/actions.ts) y no dispara el coste de nada.
  *
  * Va en el layout porque es un Server Component: la configuracion de segmento
@@ -25,15 +25,14 @@ export const maxDuration = 60;
  * `viewport` para evitar warnings de deprecacion.
  */
 export const metadata: Metadata = {
-  title: 'Nevera · ¿Qué cocino hoy?',
-  description:
-    'Sube una foto de tu nevera o de los ingredientes que tienes y descubre 3 recetas que puedes cocinar ahora mismo.',
-  applicationName: 'Nevera',
+  title: 'QuéCocino — Recetas con lo que tienes',
+  description: 'Sube una foto de tus ingredientes y descubre qué puedes cocinar hoy.',
+  applicationName: 'QuéCocino',
   // El manifest vive en app/manifest.json (convencion de Next.js).
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
-    title: 'Nevera',
+    title: 'QuéCocino',
     statusBarStyle: 'default',
   },
   icons: {
@@ -43,7 +42,7 @@ export const metadata: Metadata = {
     ],
     apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
-  // El MVP es anonimo: no queremos que las fotos de neveras acaben en Google
+  // El MVP es anonimo: no queremos que las fotos de las cocinas acaben en Google
   // (ni que la app compita en buscadores antes de validar la idea).
   robots: { index: false, follow: false },
 };

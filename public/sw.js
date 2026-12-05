@@ -1,4 +1,4 @@
-// Service worker minimo de Nevera (MVP).
+// Service worker minimo de QueCocino (MVP).
 //
 // OBJETIVO: que la app sea INSTALABLE. Chrome/Safari exigen, entre otras
 // cosas, un service worker con un listener 'fetch'. No cacheamos nada
@@ -9,7 +9,7 @@
 // SIGUIENTE ITERACION (cuando haya que funcionar offline):
 //   - Precachear el shell (HTML + CSS + JS) en 'install'.
 //   - Estrategia network-first para navegaciones y cache-first para assets.
-//   - Versionar la cache (nevera-v2, ...) y limpiar las antiguas en 'activate'.
+//   - Versionar la cache (quecocino-v2, ...) y limpiar las antiguas en 'activate'.
 
 self.addEventListener('install', () => {
   // Toma el control sin esperar a que se cierren las pestanas antiguas.

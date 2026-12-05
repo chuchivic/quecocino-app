@@ -97,7 +97,7 @@ export default function ImageUploader({
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={previewUrl}
-              alt="Vista previa de la foto de tu nevera"
+              alt="Vista previa de la foto de tus ingredientes"
               className="h-full w-full object-cover"
             />
           </div>
@@ -156,9 +156,12 @@ export default function ImageUploader({
           </span>
 
           <div>
-            <p className="text-base font-semibold text-stone-800">Sube una foto de tu nevera</p>
+            <p className="text-base font-semibold text-stone-800">
+              Haz una foto o súbela desde la galería
+            </p>
             <p className="mt-1 text-sm text-stone-500">
-              Arrastrala aqui o elige un archivo. Con buena luz se reconocen mejor los ingredientes.
+              Vale cualquier foto de ingredientes: nevera, encimera, despensa o mercado. Con buena
+              luz se reconocen mejor.
             </p>
           </div>
 

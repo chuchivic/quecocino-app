@@ -5,11 +5,11 @@ import ImageUploader from '@/components/ImageUploader';
 import RecipeCard from '@/components/RecipeCard';
 import { analyzeFridgeImage } from './actions';
 import { isSupabaseConfigured, uploadImageToStorage } from '@/lib/supabaseClient';
-import type { AnalyzeResult, NeveraStatus, Recipe } from '@/lib/types';
+import type { AnalyzeResult, AppStatus, Recipe } from '@/lib/types';
 
 /**
  * ===========================================================================
- *  app/page.tsx - Nevera (single page)
+ *  app/page.tsx - QuéCocino (single page + onboarding implicito)
  * ===========================================================================
  * Toda la app vive en esta vista. El estado es 100% local (React hooks):
  * no hay auth ni base de datos, asi que al recargar se pierde todo. Es
@@ -39,6 +39,19 @@ import type { AnalyzeResult, NeveraStatus, Recipe } from '@/lib/types';
  */
 const ANALYZE_TIMEOUT_MS = 75_000;
 
+/**
+ * Segundos tras los que el aviso de carga pasa de "Analizando ingredientes..."
+ * a "Buscando recetas...".
+ *
+ * POR QUE UN TIEMPO Y NO UN EVENTO REAL: la Server Action hace las DOS llamadas
+ * a Gemini (vision -> recetas) dentro de una sola peticion, asi que el
+ * navegador no sabe cuando termina la primera. El cambio de texto refleja el
+ * orden real de las fases, pero se dispara por reloj: no añade peticiones ni
+ * toca el flujo tecnico. Si un dia la accion devuelve las fases por separado,
+ * basta con reemplazar esta heuristica por el evento.
+ */
+const RECIPES_PHASE_AFTER_SECONDS = 6;
+
 /** Llama a la Server Action poniendo un tope de tiempo a la espera. */
 async function analyzeWithTimeout(imageUrl: string): Promise<AnalyzeResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -65,7 +78,7 @@ async function analyzeWithTimeout(imageUrl: string): Promise<AnalyzeResult> {
 export default function HomePage() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [status, setStatus] = useState<NeveraStatus>('idle');
+  const [status, setStatus] = useState<AppStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [ingredients, setIngredients] = useState<string[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -103,6 +116,15 @@ export default function HomePage() {
   // Si falta configuracion, mostramos el aviso y no dejamos gastar llamadas.
   const configMissing = !isSupabaseConfigured();
   const canGenerate = Boolean(file) && !isBusy && !configMissing;
+
+  // Fase visible del aviso de carga (ver RECIPES_PHASE_AFTER_SECONDS). Mientras
+  // se sube la foto o los primeros segundos de analisis tocamos "ingredientes";
+  // despues el texto pasa a "recetas". Los dos textos son las dos mitades
+  // reales del trabajo del servidor.
+  const loadingPhase: 'ingredients' | 'recipes' =
+    status === 'uploading' || elapsedSeconds < RECIPES_PHASE_AFTER_SECONDS
+      ? 'ingredients'
+      : 'recipes';
 
   /** El usuario ha elegido (o cambiado) la foto: reseteamos todo el flujo. */
   function handleSelect(nextFile: File) {
@@ -177,14 +199,14 @@ export default function HomePage() {
     <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col px-4 pb-16 pt-8 sm:pt-12">
       <header className="text-center">
         <span className="inline-flex items-center gap-2 rounded-full bg-nevera-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-nevera-800">
-          Nevera
+          QuéCocino
         </span>
         <h1 className="mt-4 text-4xl font-extrabold tracking-tight text-stone-900 sm:text-5xl">
           ¿Qué cocino hoy?
         </h1>
         <p className="mx-auto mt-3 max-w-md text-base text-stone-600">
-          Haz una foto a tu nevera y te proponemos 3 recetas con lo que ya tienes. Sin registros y
-          sin complicaciones.
+          Sube una foto de tu nevera, tu encimera o tu despensa y te digo qué puedes cocinar con lo
+          que hay.
         </p>
       </header>
 
@@ -207,6 +229,14 @@ export default function HomePage() {
           }}
         />
 
+        {/* Microcopy de confianza: la friccion numero uno de una app que pide
+            una foto es "¿que vais a hacer con ella?". Se responde aqui, en
+            minuscula y sin letra pequeña de verdad, justo bajo la zona de
+            subida. */}
+        <p className="text-center text-xs text-stone-400">
+          Sin registro. Tu foto solo se usa para generar las recetas.
+        </p>
+
         <button
           type="button"
           onClick={handleGenerate}
@@ -214,12 +244,14 @@ export default function HomePage() {
           disabled={!canGenerate}
           className="w-full rounded-2xl bg-nevera-600 px-6 py-4 text-base font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
         >
-          {isBusy ? 'Procesando…' : 'Generar recetas'}
+          Generar recetas
         </button>
 
         {isBusy ? (
-          /* Estado de carga: mensaje distinto segun en que paso vamos, para
-             que la espera se entienda (subir != pensar). */
+          /* Estado de carga en DOS fases visibles ("analizando ingredientes" ->
+             "buscando recetas") para que 5-20 s de espera no parezcan un
+             cuelgue. Los segundos se muestran solo en la fase de analisis: son
+             el recordatorio de que sigue trabajando. */
           <div
             role="status"
             aria-live="polite"
@@ -230,10 +262,11 @@ export default function HomePage() {
               className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-nevera-200 border-t-nevera-600"
             />
             <p className="text-sm text-stone-600">
-              {status === 'uploading'
-                ? 'Subiendo tu foto…'
-                : /* Math.max evita el feo "(0 s)" en el primer segundo. */
-                  `Mirando dentro de tu nevera y pensando recetas… (${Math.max(elapsedSeconds, 1)} s)`}
+              {loadingPhase === 'ingredients' ? 'Analizando ingredientes...' : 'Buscando recetas...'}
+              {status === 'analyzing' ? (
+                /* Math.max evita el feo "(0 s)" en el primer segundo. */
+                <span className="text-stone-400"> ({Math.max(elapsedSeconds, 1)} s)</span>
+              ) : null}
             </p>
           </div>
         ) : null}
@@ -251,7 +284,9 @@ export default function HomePage() {
       {status === 'done' && recipes.length > 0 ? (
         <section className="mt-10 animate-fade-up">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-xl font-bold text-stone-900">Tus recetas</h2>
+            <h2 className="text-xl font-bold text-stone-900">
+              Esto es lo que puedes cocinar hoy:
+            </h2>
             <button
               type="button"
               onClick={handleReset}
@@ -309,8 +344,8 @@ export default function HomePage() {
 
       <footer className="mt-auto pt-12 text-center text-xs leading-relaxed text-stone-400">
         <p>
-          Nevera · MVP anónimo. Las fotos se guardan en un bucket público temporal y las recetas las
-          genera Gemini.
+          QuéCocino · MVP anónimo. Las fotos se guardan en un bucket público temporal y las recetas
+          las genera Gemini.
         </p>
         <p className="mt-1">Revisa siempre los ingredientes antes de cocinar.</p>
       </footer>
