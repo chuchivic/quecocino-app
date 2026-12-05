@@ -14,7 +14,7 @@
     "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-icons.ps1"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.21.0",
+    "@google/genai": "^3.7.0",
     "@supabase/supabase-js": "^2.47.10",
     "next": "^15.1.6",
     "react": "^19.0.0",

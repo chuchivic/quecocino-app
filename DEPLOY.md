@@ -260,7 +260,15 @@ Detalles que evitan errores de copia:
 2. **Create API key** → *Create API key in new project* (o elige un proyecto
    existente) → copia la cadena `AIza…` (~39 caracteres).
 3. No hay que habilitar nada más: esa clave sirve para la Gemini API y la app usa
-   el modelo `gemini-2.0-flash` (`lib/gemini.ts`, constante `GEMINI_MODEL`).
+   el modelo `gemini-4-hydrogen` (por defecto en `lib/gemini.ts`).
+
+   > **Modelo: qué poner y qué no.** `gemini-2.0-flash` está **apagado** por Google
+   > (la API responde 404) y `gemini-3.8-flash` está en la lista de modelos a
+   > migrar: su relevo oficial es `gemini-4-hydrogen`. Si quieres el más barato
+   > de todos, define la variable `GEMINI_MODEL=gemini-3.5-flash-lite`
+   > (0,30 / 2,50 USD por millón de tokens frente a 1,50 / 7,50 de Hydrogen).
+   > Para cambiarlo **no hace falta desplegar código**: basta editar la variable
+   > en Vercel y hacer *Redeploy*.
 4. En esa misma página ves el plan: si dice **Free tier**, tienes cuota gratuita
    con límite por minuto y por día. Un `429` al probar significa «espera un minuto».
 5. Si algún día se filtra: *Delete* la clave y crea otra (en Vercel, actualiza la

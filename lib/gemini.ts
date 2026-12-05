@@ -1,10 +1,11 @@
 import {
-  GoogleGenerativeAI,
-  SchemaType,
-  type GenerationConfig,
-  type GenerativeModel,
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+  type GenerateContentConfig,
+  type GenerateContentParameters,
   type Schema,
-} from '@google/generative-ai';
+} from '@google/genai';
 import type { Recipe } from './types';
 
 /**
@@ -32,8 +33,38 @@ import type { Recipe } from './types';
  * ===========================================================================
  */
 
-/** Modelo elegido: rapido, barato y con capa gratuita generosa para el MVP. */
-export const GEMINI_MODEL = 'gemini-2.0-flash';
+/**
+ * MODELO.
+ *
+ * `gemini-4-hydrogen` es el relevo oficial de `gemini-3.8-flash` / `gemini-2.5-flash`
+ * (Google retira esas generaciones): rapido, multimodal, disponible en la capa
+ * gratuita y a 1,50 / 7,50 USD por millon de tokens (entrada / salida).
+ *
+ * Alternativas, cambiando solo `GEMINI_MODEL` en Vercel (sin tocar codigo):
+ *  - `gemini-3.5-flash-lite` -> el mas economico y el mas rapido
+ *    (0,30 / 2,50 USD por millon). Ideal si solo buscas coste minimo.
+ *  - `gemini-4-neon` / `gemini-4-carbon` -> mas razonamiento, pero de pago
+ *    (sin capa gratuita) y 2-13x mas caros. No los necesitamos para esto.
+ *  - `gemini-2.0-flash` -> APAGADO. No volver a ponerlo: la API devuelve 404.
+ *
+ * Ojo: los nombres "con punto" (2.5, 3.5, 3.8...) son anteriores a la
+ * convencion nueva; los Gemini 4 se llaman por nombre clave (carbon/neon/
+ * hydrogen) y no llevan la palabra "flash".
+ */
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+
+/**
+ * Modelo efectivo. Se puede sobreescribir con la variable de entorno
+ * GEMINI_MODEL (util para bajar coste a `gemini-3.5-flash-lite` sin desplegar
+ * codigo nuevo). Se lee en cada peticion, no al importar el modulo, para que un
+ * cambio de variable en Vercel no exija reiniciar nada raro.
+ */
+function getModelName(): string {
+  return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+}
+
+/** Exportado para que la UI / los logs puedan mostrar que modelo se usa. */
+export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
 
 /** Limites de seguridad para no gastar tokens con respuestas desbocadas. */
 const MAX_INGREDIENTS = 30;
@@ -44,10 +75,16 @@ const MIN_RECIPES = 3;
  * Cliente singleton (mismo razonamiento que en supabaseClient.ts):
  * lo creamos la primera vez que se usa para poder dar un error claro si falta
  * la clave, sin romper el build de Next.js cuando todavia no hay .env.local.
+ *
+ * SDK: `@google/genai` (Google GenAI SDK, GA). El antiguo
+ * `@google/generative-ai` esta deprecado desde el 30/11/2025 y no recibe
+ * novedades; por eso se migro. La diferencia practica es que ahora hay UN
+ * cliente (`ai`) y se llama a `ai.models.generateContent(...)` en vez de
+ * instanciar un `GenerativeModel`.
  */
-let cachedClient: GoogleGenerativeAI | null = null;
+let cachedClient: GoogleGenAI | null = null;
 
-function getGeminiClient(): GoogleGenerativeAI {
+function getGeminiClient(): GoogleGenAI {
   if (cachedClient) return cachedClient;
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -57,14 +94,14 @@ function getGeminiClient(): GoogleGenerativeAI {
     );
   }
 
-  cachedClient = new GoogleGenerativeAI(apiKey);
+  cachedClient = new GoogleGenAI({ apiKey });
   return cachedClient;
 }
 
 /* ------------------------------------------------------------------------- *
  * ESQUEMAS DE SALIDA (structured output)
  * ------------------------------------------------------------------------- *
- * Gemini 2.0 Flash soporta "controlled generation": le pasamos el esquema
+ * Los modelos Gemini soportan "controlled generation": le pasamos el esquema
  * OpenAPI-subset de la respuesta esperada y el modelo esta OBLIGADO a
  * producir algo que lo cumpla. Es la forma mas fiable de obtener JSON valido.
  *
@@ -74,15 +111,15 @@ function getGeminiClient(): GoogleGenerativeAI {
  * ------------------------------------------------------------------------- */
 
 const INGREDIENTS_SCHEMA: Schema = {
-  type: SchemaType.OBJECT,
+  type: Type.OBJECT,
   description: 'Inventario de ingredientes comestibles detectados en una foto de nevera.',
   properties: {
     ingredients: {
-      type: SchemaType.ARRAY,
+      type: Type.ARRAY,
       description:
         'Ingredientes comestibles visibles, en espanol, en singular, en minusculas y sin marcas. ' +
         'Vacio si no se ve ningun alimento.',
-      items: { type: SchemaType.STRING },
+      items: { type: Type.STRING },
     },
   },
   // 'required' hace que la clave exista siempre: si no hay comida queremos un
@@ -91,34 +128,34 @@ const INGREDIENTS_SCHEMA: Schema = {
 };
 
 const RECIPES_SCHEMA: Schema = {
-  type: SchemaType.OBJECT,
+  type: Type.OBJECT,
   description: 'Lista de recetas sencillas que usan un inventario de ingredientes dado.',
   properties: {
     recipes: {
-      type: SchemaType.ARRAY,
+      type: Type.ARRAY,
       description: `Entre ${MIN_RECIPES} y ${MAX_RECIPES} recetas realistas y rapidas.`,
       items: {
-        type: SchemaType.OBJECT,
+        type: Type.OBJECT,
         properties: {
           title: {
-            type: SchemaType.STRING,
+            type: Type.STRING,
             description: 'Nombre corto y apetecible de la receta, en espanol.',
           },
           summary: {
-            type: SchemaType.STRING,
+            type: Type.STRING,
             description: 'Una sola frase (max. 20 palabras) explicando que se consigue.',
           },
           ingredientsUsed: {
-            type: SchemaType.ARRAY,
+            type: Type.ARRAY,
             description:
               'Subconjunto EXACTO del inventario recibido (copia los mismos strings). ' +
               'No inventes ingredientes nuevos.',
-            items: { type: SchemaType.STRING },
+            items: { type: Type.STRING },
           },
           steps: {
-            type: SchemaType.ARRAY,
+            type: Type.ARRAY,
             description: 'De 2 a 5 pasos muy breves, en orden, max. 25 palabras por paso.',
-            items: { type: SchemaType.STRING },
+            items: { type: Type.STRING },
           },
         },
         required: ['title', 'summary', 'ingredientsUsed', 'steps'],
@@ -339,7 +376,11 @@ function normalizeRecipes(value: unknown, ingredients: string[]): Recipe[] {
 }
 
 /** Configuracion comun de generacion: JSON forzado + esquema + temperatura. */
-function generationConfig(schema: Schema, temperature: number): GenerationConfig {
+function generationConfig(
+  schema: Schema,
+  temperature: number,
+  thinkingLevel: ThinkingLevel,
+): GenerateContentConfig {
   return {
     // 1) Le pedimos JSON y solo JSON. Con esta opcion Gemini no puede devolver
     //    markdown ni prosa, que es lo que suele romper JSON.parse.
@@ -350,16 +391,49 @@ function generationConfig(schema: Schema, temperature: number): GenerationConfig
     // 3) La temperatura controla el "riesgo": bajisima para percibir objetos,
     //    media-baja para inventar recetas sin desvariar.
     temperature,
-    // 4) Tope de tokens: evita respuestas eternas (coste) y cuelgues.
-    maxOutputTokens: 2048,
+    // 4) Tope de tokens. OJO: en los modelos con razonamiento este tope cubre
+    //    "pensamiento + respuesta", asi que se deja holgado; si se queda corto
+    //    la respuesta llega truncada y el JSON no parsea. Solo se factura lo
+    //    que realmente se genera.
+    maxOutputTokens: 4096,
+    // 5) Nivel de razonamiento. Bajo = menos tokens de pensamiento, menos
+    //    latencia y menos coste. Para "leer" una foto no hace falta pensar
+    //    mucho; para inventar recetas, un punto mas.
+    thinkingConfig: { thinkingLevel },
   };
 }
 
-function getModel(schema: Schema, temperature: number): GenerativeModel {
-  return getGeminiClient().getGenerativeModel({
-    model: GEMINI_MODEL,
-    generationConfig: generationConfig(schema, temperature),
+/**
+ * Unica puerta de entrada a la API: pide JSON, lo valida y lo devuelve ya
+ * parseado. Centralizarlo aqui hace que anadir un prompt nuevo sea trivial.
+ *
+ * Nota del SDK nuevo (`@google/genai`):
+ *  - Se llama a `client.models.generateContent({ model, contents, config })`.
+ *  - El resultado expone `response.text` como PROPIEDAD (getter), no como
+ *    `response.text()`. Llamarlo como funcion revienta en tiempo de ejecucion,
+ *    y TypeScript no avisa porque `string` es truthy-ish y no es invocable...
+ *    por eso lo dejamos escrito aqui.
+ */
+async function generateJson(params: {
+  contents: GenerateContentParameters['contents'];
+  schema: Schema;
+  temperature: number;
+  thinkingLevel: ThinkingLevel;
+}): Promise<unknown> {
+  const client = getGeminiClient();
+
+  const response = await client.models.generateContent({
+    model: getModelName(),
+    contents: params.contents,
+    config: generationConfig(params.schema, params.temperature, params.thinkingLevel),
   });
+
+  const text = response.text;
+  if (!text) {
+    throw new Error('Gemini devolvio una respuesta vacia.');
+  }
+
+  return parseJsonLoosely(text);
 }
 
 /* ------------------------------------------------------------------------- *
@@ -383,14 +457,18 @@ export async function extractIngredientsFromImage(image: {
   base64: string;
   mimeType: string;
 }): Promise<string[]> {
-  const model = getModel(INGREDIENTS_SCHEMA, 0.1);
+  const parsed = (await generateJson({
+    contents: [
+      { inlineData: { data: image.base64, mimeType: image.mimeType } },
+      { text: INGREDIENTS_PROMPT },
+    ],
+    schema: INGREDIENTS_SCHEMA,
+    // Temperatura casi a cero: queremos que "lea" la foto, no que improvise.
+    temperature: 0.1,
+    // Percibir objetos es una tarea de reconocimiento, no de razonamiento.
+    thinkingLevel: ThinkingLevel.LOW,
+  })) as { ingredients?: unknown };
 
-  const response = await model.generateContent([
-    { inlineData: { data: image.base64, mimeType: image.mimeType } },
-    { text: INGREDIENTS_PROMPT },
-  ]);
-
-  const parsed = parseJsonLoosely(response.response.text()) as { ingredients?: unknown };
   return normalizeIngredients(parsed?.ingredients);
 }
 
@@ -399,11 +477,16 @@ export async function extractIngredientsFromImage(image: {
  * No se envia imagen: es una llamada de texto pura, mas rapida y barata.
  */
 export async function suggestRecipesFromIngredients(ingredients: string[]): Promise<Recipe[]> {
-  const model = getModel(RECIPES_SCHEMA, 0.6);
+  const parsed = (await generateJson({
+    contents: [{ text: buildRecipesPrompt(ingredients) }],
+    schema: RECIPES_SCHEMA,
+    // Mas libertad creativa, pero sin desvariar.
+    temperature: 0.6,
+    // Un punto mas de razonamiento que en el paso 1: aqui hay que combinar
+    // ingredientes y evitar recetas imposibles.
+    thinkingLevel: ThinkingLevel.MEDIUM,
+  })) as { recipes?: unknown };
 
-  const response = await model.generateContent([{ text: buildRecipesPrompt(ingredients) }]);
-
-  const parsed = parseJsonLoosely(response.response.text()) as { recipes?: unknown };
   return normalizeRecipes(parsed?.recipes, ingredients);
 }
 
