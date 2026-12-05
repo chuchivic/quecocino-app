@@ -77,6 +77,9 @@ Tres avisos que ahorran disgustos:
   necesita `npm run cleanup` en tu máquina o en GitHub Actions (§7).
 - Las variables `NEXT_PUBLIC_*` se **inyectan en tiempo de build**. Si las cambias,
   hay que hacer *Deployments → ⋯ → Redeploy*, no basta con guardar.
+- **`GEMINI_MODEL` es opcional**: si no la creas, la app usa
+  `gemini-4-hydrogen`. Crearla solo sirve para bajar a `gemini-3.5-flash-lite`
+  (el más barato) sin tocar código.
 
 ---
 
@@ -89,7 +92,10 @@ Tres avisos que ahorran disgustos:
    (`Washington, D.C. — iad1`) por **`Frankfurt (fra1)`** o **`Paris (cdg1)`**, la
    misma que elegiste para el proyecto de Supabase. Si no, cada análisis hace dos
    viajes transatlánticos (descarga de la foto + 2 llamadas a Gemini).
-3. Opcional: *Settings → Domains* para usar un dominio propio (de pago, ~10 €/año).
+3. *Settings → General → **Node.js Version***: pon **22.x**. El SDK de Gemini
+   (`@google/genai` 3.x) declara `engines: node >=22`; con Node 20 la instalación
+   avisa (`EBADENGINE`) y el análisis puede fallar en producción.
+4. Opcional: *Settings → Domains* para usar un dominio propio (de pago, ~10 €/año).
    Con el subdominio `*.vercel.app` la app funciona igual.
 
 ✅ **Comprobación:** la URL de producción responde y no muestra el error de
