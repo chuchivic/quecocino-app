@@ -26,7 +26,7 @@ indicando qué ingredientes de la foto usa cada una.
 ## 2. Estructura del proyecto
 
 ```
-nevera/
+quecocino-app/
 ├─ app/
 │  ├─ actions.ts          # Server Action: descarga la foto + llama a Gemini (x2)
 │  ├─ globals.css         # Tailwind + ajustes globales
@@ -69,7 +69,7 @@ nevera/
 ### 3.2 Instalar dependencias
 
 ```bash
-cd nevera
+cd quecocino-app
 npm install
 ```
 
@@ -258,7 +258,7 @@ en el backend de Storage (ocupa espacio y se sigue sirviendo por su URL).
   con "Iniciar en" = la carpeta del proyecto.
 - **GitHub Actions:** workflow con `schedule: - cron: "0 4 * * *"` que haga
   `npm ci && npm run cleanup`, pasando la clave como secret del repo.
-- **Linux/macOS:** `crontab -e` → `0 4 * * * cd /ruta/nevera && npm run cleanup`.
+- **Linux/macOS:** `crontab -e` → `0 4 * * * cd /ruta/quecocino-app && npm run cleanup`.
 
 En Vercel **no** hace falta: obligaría a inyectar la `service_role` en el runtime
 de la app y a proteger una ruta nueva. Si algún día lo quieres ahí, crea una route

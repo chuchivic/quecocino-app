@@ -28,12 +28,12 @@ la primera vez: **20-30 minutos**, y el coste es **0 €** (planes gratuitos).
 Vercel despliega desde un repo Git, y este proyecto **todavía no tiene `.git`**:
 
 ```bash
-cd nevera
+cd quecocino-app
 git init
 git add .
 git commit -m "QuéCocino MVP"
 git branch -M main
-git remote add origin https://github.com/TU_USUARIO/nevera.git
+git remote add origin https://github.com/TU_USUARIO/quecocino-app.git
 git push -u origin main
 ```
 
@@ -50,8 +50,8 @@ git push -u origin main
 1. [vercel.com/new](https://vercel.com/new) → importa el repo de GitHub.
 2. **Framework Preset:** `Next.js` (se detecta solo). No toques *Build Command*
    (`npm run build`), *Output Directory* ni *Install Command*.
-3. **Root Directory:** si en el repo la app está dentro de una carpeta (`nevera/`),
-   pulsa *Edit* y selecciónala. Si subiste el contenido de `nevera/` a la raíz del
+3. **Root Directory:** si en el repo la app está dentro de una carpeta (`quecocino-app/`),
+   pulsa *Edit* y selecciónala. Si subiste el contenido de `quecocino-app/` a la raíz del
    repo, déjalo vacío.
 4. **No** pulses Deploy todavía: primero las variables (§3).
    (Si ya desplegaste, no pasa nada: al añadirlas harás *Redeploy*.)
@@ -93,7 +93,7 @@ Tres avisos que ahorran disgustos:
 ## 4. Deploy y región
 
 1. Pulsa **Deploy**. Tarda 1-2 minutos y te da una URL
-   `https://nevera-xxx.vercel.app` con **HTTPS automático** (imprescindible: sin
+   `https://quecocino-app.vercel.app` con **HTTPS automático** (imprescindible: sin
    HTTPS el navegador no deja usar la cámara ni instalar la PWA).
 2. *Settings → Functions → **Function Region***: cambia la región por defecto
    (`Washington, D.C. — iad1`) por **`Frankfurt (fra1)`** o **`Paris (cdg1)`**, la
@@ -318,7 +318,7 @@ Detalles que evitan errores de copia:
 
 ## Anexo B — Auto-deploy: que cada cambio se publique solo
 
-> **Estado actual (ya hecho):** el repo existe en `git@github.com:chuchivic/nevera.git`,
+> **Estado actual (ya hecho):** el repo existe en `git@github.com:chuchivic/quecocino-app.git`,
 > la rama es `main` y el primer push ya se hizo. Te queda solo B.1 (comprobar que
 > Vercel ve ese repo) y B.3 (el flujo diario).
 
@@ -343,18 +343,18 @@ README, sin `.gitignore`, sin licencia (ya los tenemos aquí). Comprueba que tie
 Git: `git --version`.
 
 ```bash
-cd "C:\Users\chuchivic\.cline\data\workspaces\chat\nevera"
+cd "C:\Users\chuchivic\.cline\data\workspaces\chat\quecocino-app"
 git init
 git add .
 git commit -m "QuéCocino MVP"
 git branch -M main
-git remote add origin https://github.com/TU_USUARIO/nevera.git
+git remote add origin https://github.com/TU_USUARIO/quecocino-app.git
 git push -u origin main
 ```
 
 - El repo tendrá la app en la **raíz**, así que en Vercel *Root Directory* debe
-  quedar **vacío**. Si prefieres un monorepo, guárdala en `nevera/` y pon
-  `nevera` como *Root Directory*.
+  quedar **vacío**. Si prefieres un monorepo, guárdala en `quecocino-app/` y pon
+  `quecocino-app` como *Root Directory*.
 - `.gitignore` ya excluye `.env.local`, `.next/` y `node_modules/`: no subas claves.
 - Si Git pide identidad: `git config --global user.name "Tu Nombre"` y
   `git config --global user.email "tu@email"`.
@@ -431,7 +431,7 @@ Alternativas, por orden de preferencia:
    En GitHub: *repo → Settings → Deploy keys → Add deploy key*, con **Allow write
    access** marcado, y usa esa clave en `~/.ssh/config` para `github.com`.
 2. **HTTPS + token** en lugar de SSH:
-   `git remote set-url origin https://github.com/chuchivic/nevera.git` y usa un
+   `git remote set-url origin https://github.com/chuchivic/quecocino-app.git` y usa un
    *fine-grained token* como contraseña. Si lo guardas con
    `git config --global credential.helper store`, queda en claro en
    `~/.git-credentials`: trátalo como una contraseña más.
