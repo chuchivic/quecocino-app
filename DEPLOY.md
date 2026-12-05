@@ -150,7 +150,7 @@ GitHub Actions (cron diario).
 **Ya viene incluido** en el repo: `.github/workflows/cleanup.yml` (es este mismo):
 
 ```yaml
-name: cleanup-nevera
+name: cleanup-quecocino-app
 on:
   schedule:
     - cron: '0 4 * * *'   # 04:00 UTC todos los días
@@ -174,7 +174,7 @@ jobs:
 
 1. En GitHub: *Settings → Secrets and variables → Actions → New repository secret*
    → crea `NEVERA_SUPABASE_URL` y `NEVERA_SERVICE_ROLE_KEY`.
-2. Lánzalo una vez a mano (*Actions → cleanup-nevera → Run workflow*) y comprueba
+2. Lánzalo una vez a mano (*Actions → cleanup-quecocino-app → Run workflow*) y comprueba
    que dice «Objetos en el bucket: N | a borrar: 0».
 
 ✅ **Comprobación:** el run termina en verde y el bucket sigue cuadrando.

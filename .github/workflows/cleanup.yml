@@ -1,4 +1,4 @@
-name: cleanup-nevera
+name: cleanup-quecocino-app
 
 # Borra del bucket las fotos con mas de NEVERA_MAX_AGE_DAYS dias.
 # Necesita dos secrets del repo (Settings -> Secrets and variables -> Actions):
