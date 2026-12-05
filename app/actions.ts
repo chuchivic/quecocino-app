@@ -86,6 +86,15 @@ function assertTrustedImageUrl(rawUrl: string): URL {
 }
 
 /**
+ * Tope para descargar la foto de Storage.
+ *
+ * Sin tope, un Storage lento (o una URL que se queda a medias) deja la action
+ * esperando sin limite: otro camino para el "se queda pillada". 10 s es de
+ * sobra para un objeto de como mucho 8 MB en el mismo Supabase.
+ */
+const DOWNLOAD_TIMEOUT_MS = 10_000;
+
+/**
  * Descarga la imagen publica y la convierte a base64.
  * Se hace en el servidor para validar tipo y tamano ANTES de gastar una
  * llamada a Gemini, y para no depender de que Gemini descargue la URL.
@@ -93,7 +102,16 @@ function assertTrustedImageUrl(rawUrl: string): URL {
 async function downloadImageAsBase64(
   url: URL,
 ): Promise<{ base64: string; mimeType: string }> {
-  const response = await fetch(url, { cache: 'no-store' });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+  } catch {
+    // AbortSignal.timeout lanza TimeoutError; cualquier fallo de red cae aqui.
+    throw new Error('No pudimos descargar la foto (tardo demasiado o fallo la red). Intentalo de nuevo.');
+  }
 
   if (!response.ok) {
     throw new Error(`No pudimos leer la imagen de Storage (HTTP ${response.status}).`);

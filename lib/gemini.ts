@@ -504,15 +504,52 @@ async function requestJson(
   model: string,
   contents: GenerateContentParameters['contents'],
   config: GenerateContentConfig,
+  timeoutMs: number,
 ): Promise<unknown> {
-  const response = await client.models.generateContent({ model, contents, config });
+  // CORTE DURO (y por que hay DOS mecanismos).
+  //
+  // `httpOptions.timeout` se lo pasamos al SDK, pero no siempre corta la
+  // peticion en vuelo: cuando Google se queda pensando, la promesa puede
+  // seguir viva minutos. Eso es exactamente el sintoma "la app se queda
+  // pillada": el navegador no recibe NADA y la funcion de Vercel muere por
+  // `maxDuration` sin responder.
+  //
+  // Por eso hacemos dos cosas a la vez:
+  //   1) `abortSignal` real: aborta la conexion HTTP del SDK.
+  //   2) `Promise.race` con un reloj propio: aunque el SDK ignore el abort,
+  //      nosotros devolvemos el error en el presupuesto y la action responde.
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const text = response.text;
-  if (!text) {
-    throw new Error('Gemini devolvio una respuesta vacia.');
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(TIMEOUT_MESSAGE));
+    }, timeoutMs);
+  });
+
+  try {
+    const call = client.models.generateContent({
+      model,
+      contents,
+      config: { ...config, abortSignal: controller.signal },
+    });
+
+    // Si el SDK falla DESPUES de que hayamos devuelto el timeout, esa promesa
+    // ya no la espera nadie: sin este catch seria un unhandled rejection.
+    call.catch(() => {});
+
+    const response = await Promise.race([call, timeout]);
+
+    const text = response.text;
+    if (!text) {
+      throw new Error('Gemini devolvio una respuesta vacia.');
+    }
+
+    return parseJsonLoosely(text);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-
-  return parseJsonLoosely(text);
 }
 
 /**
@@ -556,6 +593,7 @@ async function generateJson(params: {
       primary,
       params.contents,
       generationConfig(params.schema, params.temperature, params.thinkingLevel, firstTimeout),
+      firstTimeout,
     );
   } catch (error) {
     const fallback = getFallbackModelName();
@@ -572,6 +610,7 @@ async function generateJson(params: {
       fallback,
       params.contents,
       generationConfig(params.schema, params.temperature, params.thinkingLevel, retryTimeout),
+      retryTimeout,
     );
   }
 }
