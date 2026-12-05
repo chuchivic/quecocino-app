@@ -539,7 +539,12 @@ async function requestJson(
     // ya no la espera nadie: sin este catch seria un unhandled rejection.
     call.catch(() => {});
 
-    const response = await Promise.race([call, timeout]);
+    const response = await Promise.race([call, timeout]).catch((error: unknown) => {
+      // Aunque el aborto lo gane el error del SDK (que llega como JSON crudo,
+      // sin texto util), si NOSOTROS hemos disparado el reloj lo que toca es el
+      // mensaje de timeout: es el que la UI sabe traducir.
+      throw controller.signal.aborted ? new Error(TIMEOUT_MESSAGE) : error;
+    });
 
     const text = response.text;
     if (!text) {

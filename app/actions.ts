@@ -174,7 +174,13 @@ function toFriendlyMessage(error: unknown): string {
   }
   // `tardando demasiado` es nuestro propio TIMEOUT_MESSAGE (lib/gemini.ts),
   // que salta cuando se agota el presupuesto de tiempo del analisis.
-  if (/timeout|timed out|ETIMEDOUT|aborted|tardando demasiado|network/i.test(message)) {
+  // `DEADLINE_EXCEEDED` / 504 es lo mismo pero dicho por Google: tambien es
+  // "espera y reintenta", no un fallo de la foto.
+  if (
+    /timeout|timed out|ETIMEDOUT|aborted|tardando demasiado|network|DEADLINE_EXCEEDED|deadline exceeded|504/i.test(
+      message,
+    )
+  ) {
     return 'La IA ha tardado demasiado en responder. Intentalo de nuevo en un momento.';
   }
   if (/fetch failed|ENOTFOUND/i.test(message)) {
