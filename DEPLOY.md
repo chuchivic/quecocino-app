@@ -10,6 +10,9 @@ la primera vez: **20-30 minutos**, y el coste es **0 €** (planes gratuitos).
 
 ## 0. Antes de empezar
 
+> ¿No sabes de dónde sacar la URL, las claves o el bucket? → **Anexo A**.
+> ¿Ya tienes el proyecto en Vercel y quieres que se actualice con cada push? → **Anexo B**.
+
 - [ ] Proyecto en [Supabase](https://supabase.com) con el bucket `nevera-images`
       (público, límite 8 MB) y `supabase/storage-policies.sql` ejecutado → README §3.3
 - [ ] API key de [Google AI Studio](https://aistudio.google.com/app/apikey)
@@ -212,3 +215,184 @@ sirve para validar la idea sin cuenta en ningún sitio.
 | Las fotos se acumulan y crece el uso de Storage | El cron de limpieza no está corriendo | Revisa la pestaña *Actions* y los secrets (§7) |
 | `npm ci` falla en Actions | `package-lock.json` no coincide con `package.json` | Ejecuta `npm install` en local y haz commit del lock |
 | Cambio una `NEXT_PUBLIC_*` y no surte efecto | Se inlinean en build | *Deployments → ⋯ → Redeploy* |
+
+---
+
+## Anexo A — De dónde saco cada dato
+
+### A.1 Supabase: los tres valores
+
+Entra en [supabase.com/dashboard](https://supabase.com/dashboard) y abre tu proyecto.
+
+| Dato | Ruta exacta | Va en |
+| --- | --- | --- |
+| **Project URL** | ⚙ *Project Settings* → **Data API** → «Project URL» | `NEXT_PUBLIC_SUPABASE_URL` |
+| **anon public key** | ⚙ *Project Settings* → **API Keys** → pestaña *Legacy API keys* → fila `anon` `public` | `NEXT_PUBLIC_SUPABASE_ANON_KEY` |
+| **service_role key** | misma página → fila `service_role` `secret` → *Reveal* | solo `npm run cleanup` (**nunca** en Vercel) |
+
+Detalles que evitan errores de copia:
+
+- La URL siempre tiene la forma `https://<project-ref>.supabase.co`, **sin barra final**
+  y sin `/rest/v1`. El `<project-ref>` son los ~20 caracteres del subdominio.
+- La `anon` es un JWT de ~200 caracteres que empieza por `eyJ`. Cópiala **entera**,
+  sin comillas ni espacios. Es **pública** por diseño: acaba en el JavaScript del
+  navegador y la seguridad real la dan las policies del bucket.
+- Si tu panel solo muestra las claves nuevas (`sb_publishable_…` / `sb_secret_…`),
+  busca la pestaña *Legacy API keys*: este proyecto está probado con la **anon
+  legacy** (`eyJ…`), que es la que espera `@supabase/supabase-js` 2.x.
+- La `service_role` se salta todas las policies. No la pegues en Vercel, no la
+  compartas y no la uses en el navegador.
+
+### A.2 Supabase: bucket y policy (si aún no están)
+
+1. *Storage* → **New bucket** → **Name:** `nevera-images` → **Public bucket:** ✅ →
+   *File size limit:* 8 MB → *Save*.
+2. *SQL Editor* → **New query** → pega el contenido de
+   [`supabase/storage-policies.sql`](./supabase/storage-policies.sql) → **Run**.
+3. Comprobación: *Storage → nevera-images → Policies* debe mostrar **una** policy
+   `INSERT` para el rol `anon` (y ninguna de `SELECT`: es a propósito, README §5).
+
+### A.3 Gemini: la API key
+
+1. Abre [aistudio.google.com/apikey](https://aistudio.google.com/apikey) con la
+   cuenta de Google que vayas a usar (no la cambies después: las claves son por
+   cuenta/proyecto).
+2. **Create API key** → *Create API key in new project* (o elige un proyecto
+   existente) → copia la cadena `AIza…` (~39 caracteres).
+3. No hay que habilitar nada más: esa clave sirve para la Gemini API y la app usa
+   el modelo `gemini-2.0-flash` (`lib/gemini.ts`, constante `GEMINI_MODEL`).
+4. En esa misma página ves el plan: si dice **Free tier**, tienes cuota gratuita
+   con límite por minuto y por día. Un `429` al probar significa «espera un minuto».
+5. Si algún día se filtra: *Delete* la clave y crea otra (en Vercel, actualiza la
+   variable y haz *Redeploy*).
+
+---
+
+## Anexo B — Auto-deploy: que cada cambio se publique solo
+
+> **Estado actual (ya hecho):** el repo existe en `git@github.com:chuchivic/nevera.git`,
+> la rama es `main` y el primer push ya se hizo. Te queda solo B.1 (comprobar que
+> Vercel ve ese repo) y B.3 (el flujo diario).
+
+Tu proyecto de Vercel ya existe; lo que falta es que **esté conectado a Git**. A
+partir de ahí, `git push` = deploy, sin tocar el panel.
+
+### B.1 Comprueba el estado del proyecto en Vercel
+
+*Tu proyecto → **Settings → Git***:
+
+- **«Connected Git Repository: usuario/repo»** → ya está conectado, salta a B.3.
+- **Botón «Connect Git Repository»** → se creó sin Git (con `vercel` CLI, drag &
+  drop o plantilla): conéctalo eligiendo GitHub y el repo.
+- Si el proyecto no ofrece conectarse, la vía rápida es borrarlo y volver a
+  importarlo desde GitHub (§2). Antes, copia los valores de las variables: se
+  reintroducen en un minuto.
+
+### B.2 Sube el código a GitHub (una sola vez)
+
+Primero crea el repo **vacío** en [github.com/new](https://github.com/new): sin
+README, sin `.gitignore`, sin licencia (ya los tenemos aquí). Comprueba que tienes
+Git: `git --version`.
+
+```bash
+cd "C:\Users\chuchivic\.cline\data\workspaces\chat\nevera"
+git init
+git add .
+git commit -m "Nevera MVP"
+git branch -M main
+git remote add origin https://github.com/TU_USUARIO/nevera.git
+git push -u origin main
+```
+
+- El repo tendrá la app en la **raíz**, así que en Vercel *Root Directory* debe
+  quedar **vacío**. Si prefieres un monorepo, guárdala en `nevera/` y pon
+  `nevera` como *Root Directory*.
+- `.gitignore` ya excluye `.env.local`, `.next/` y `node_modules/`: no subas claves.
+- Si Git pide identidad: `git config --global user.name "Tu Nombre"` y
+  `git config --global user.email "tu@email"`.
+
+### B.3 El flujo diario (esto es todo)
+
+```bash
+git add -A
+git commit -m "descripcion del cambio"
+git push
+```
+
+- `push` a `main` → deployment de **Production** automático (~1-2 min).
+- `push` a otra rama o un Pull Request → **Preview** con su propia URL, sin tocar producción.
+- ¿Te has equivocado? *Deployments → ⋯ → **Promote to Production*** sobre un deploy
+  anterior: rollback instantáneo, sin revertir commits.
+
+### B.4 Reglas que ahorran sustos
+
+- **`.env.local` nunca va al repo.** Las variables viven solo en Vercel (§3).
+- Cambiar una variable de entorno **no** redespliega: *Deployments → ⋯ → Redeploy*.
+- El cron de limpieza (`.github/workflows/cleanup.yml`) necesita los dos secrets de
+  GitHub (§7); sin ellos el run sale en rojo (no afecta a la web).
+- Vercel construye desde cero en cada push: si añades una dependencia, sube también
+  `package-lock.json` (`npm install` lo actualiza).
+
+### B.5 Comprobación de que el circuito funciona
+
+1. Haz un cambio trivial (un comentario en `README.md`) y `git push`.
+2. En Vercel → **Deployments** aparece un deployment nuevo con tu mensaje de commit
+   en estado *Building* → *Ready*.
+3. En GitHub, junto al SHA del commit, sale un ✅ verde de Vercel.
+4. Abre la URL de producción y recarga: el cambio está ahí.
+
+Cuando esto se cumple una vez, ya no vuelves a tocar el panel de Vercel para
+publicar código.
+
+### B.6 Si el `push` pide la passphrase de la clave SSH
+
+Tu clave `~/.ssh/id_ed25519` (WSL) está protegida con passphrase. En una terminal
+interactiva `git push` la pide y funciona; en un proceso no interactivo (scripts,
+agentes) falla con:
+
+```
+git@github.com: Permission denied (publickey).
+fatal: Could not read from remote repository.
+```
+
+Solución recomendada: un agente SSH reutilizable entre terminales. Añade esto al
+final de `~/.bashrc`:
+
+```bash
+# Agente SSH persistente: reutiliza el mismo socket entre terminales
+export SSH_AUTH_SOCK="$HOME/.ssh/agent.sock"
+if ! ssh-add -l >/dev/null 2>&1; then
+  rm -f "$SSH_AUTH_SOCK"
+  eval "$(ssh-agent -a "$SSH_AUTH_SOCK")" >/dev/null
+fi
+```
+
+Luego, **una vez por arranque de WSL**:
+
+```bash
+ssh-add ~/.ssh/id_ed25519    # pide la passphrase (solo aquí)
+ssh-add -l                   # debe listar la clave
+```
+
+A partir de ahí cualquier `git push`, en cualquier terminal, no vuelve a pedirla
+(el agente sobrevive al cierre de la terminal; muere al reiniciar Windows/WSL).
+
+Alternativas, por orden de preferencia:
+
+1. **Clave específica sin passphrase para este repo** (más cómodo, menos seguro).
+   En GitHub: *repo → Settings → Deploy keys → Add deploy key*, con **Allow write
+   access** marcado, y usa esa clave en `~/.ssh/config` para `github.com`.
+2. **HTTPS + token** en lugar de SSH:
+   `git remote set-url origin https://github.com/chuchivic/nevera.git` y usa un
+   *fine-grained token* como contraseña. Si lo guardas con
+   `git config --global credential.helper store`, queda en claro en
+   `~/.git-credentials`: trátalo como una contraseña más.
+3. **GitHub CLI**: `sudo apt install gh && gh auth login && gh auth setup-git`
+   configura el helper por ti (flujo por navegador, sin claves).
+
+Comprobación rápida de que la autenticación está resuelta:
+
+```bash
+ssh -T git@github.com          # "Hi chuchivic! You've successfully authenticated..."
+git ls-remote origin main      # debe devolver el SHA de main sin preguntar nada
+```
