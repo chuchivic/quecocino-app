@@ -18,8 +18,14 @@
  * Uso:
  *   node scripts/gemini-check.mjs                # clave + catalogo (0 coste)
  *   node scripts/gemini-check.mjs --foto a.jpg   # + tokens de esa foto (0 coste)
+ *   node scripts/gemini-check.mjs --coste        # dinero por analisis (0 coste,
+ *                                                #   no toca la red ni la clave)
  *   node scripts/gemini-check.mjs --probe        # + cupo por modelo (1 peticion
  *                                                #   minima por modelo listado)
+ *
+ * `--coste` acepta ademas `--entrada N`, `--salida N`, `--modelo M`,
+ * `--presupuesto X` y `--cambio U` (USD por EUR). Ver `informeCoste`.
+ * Combinado con `--foto` calcula el coste con los tokens MEDIDOS de esa foto.
  *
  * La clave se lee de GEMINI_API_KEY o, si no esta en el entorno, de .env.local.
  * ===========================================================================
@@ -37,10 +43,156 @@ const CANDIDATOS = [
   'gemini-2.5-flash-lite',
 ].filter((model, index, all) => model && all.indexOf(model) === index);
 
+/**
+ * PRECIOS PUBLICOS (USD por MILLON de tokens), consultados el 2026-12-05.
+ *
+ * Gemini cobra distinto la entrada y la salida, y los tokens de "pensamiento"
+ * (`thoughtsTokenCount`) se facturan como SALIDA: por eso la salida es la que
+ * manda en la factura (70-90 % del total). Solo hace falta para `--coste`: si
+ * algun dia cambian los precios, se corrigen aqui y ya.
+ */
+const PRECIOS = {
+  'gemini-4-hydrogen': { entrada: 1.5, salida: 7.5 },
+  'gemini-3.5-flash-lite': { entrada: 0.3, salida: 2.5 },
+};
+
+/** Cambio aproximado (1 EUR ~ 1,08 USD). Se puede tocar con --cambio. */
+const USD_POR_EUR = 1.08;
+
+/** Un analisis son DOS peticiones: foto -> ingredientes y ingredientes -> recetas. */
+const PETICIONES_POR_ANALISIS = 2;
+
+/** Cuota gratuita por modelo y proyecto (medida provocando 429 a proposito). */
+const PETICIONES_GRATIS_DIA = 20;
+
+/** Entrada medida en pruebas reales: foto (imagen + prompt) ~1.370 + recetas ~185. */
+const ENTRADA_MEDIDA = 1555;
+
+/** Entrada del paso 2 (solo texto, sin foto). Medida con usageMetadata. */
+const ENTRADA_RECETAS = 185;
+
+/**
+ * Salida de un analisis: NO se puede medir de antemano porque el modelo decide
+ * cuanto piensa. Rango observado en las pruebas de este proyecto.
+ */
+const SALIDA_MIN = 900;
+const SALIDA_MAX = 2400;
+
 const args = process.argv.slice(2);
 const fotoArg = args.indexOf('--foto');
 const foto = fotoArg >= 0 ? args[fotoArg + 1] : null;
 const probe = args.includes('--probe');
+const coste = args.includes('--coste');
+
+/** Valor de un flag con argumento (`--entrada 1555`), o null si no viene. */
+function valorDe(flag) {
+  const posicion = args.indexOf(flag);
+  if (posicion < 0) return null;
+  const valor = args[posicion + 1];
+  return valor && !valor.startsWith('--') ? valor : null;
+}
+
+/** Numero positivo leido de un flag (acepta coma decimal), o null. */
+function numero(texto) {
+  if (texto === null) return null;
+  const valor = Number(String(texto).replace(',', '.'));
+  return Number.isFinite(valor) && valor > 0 ? valor : null;
+}
+
+/** Entero con separador de miles cuando toca (es-ES no lo pone con 4 cifras: 1555). */
+function miles(valor) {
+  return Math.round(valor).toLocaleString('es-ES');
+}
+
+/** Importe con 4 decimales y coma (0,0091). Hacen falta: un analisis es barato. */
+function importe(valor) {
+  return valor.toFixed(4).replace('.', ',');
+}
+
+const dolares = (valor) => `${importe(valor)} USD`;
+
+/** Dos decimales con coma: vale para precios de catalogo (1,50) y presupuesto (5,40). */
+function dosDecimales(valor) {
+  return valor.toFixed(2).replace('.', ',');
+}
+
+/** Rango con guion solo cuando los dos extremos difieren. */
+function rango(desde, hasta, formato) {
+  return desde === hasta ? formato(desde) : `${formato(desde)} - ${formato(hasta)}`;
+}
+
+/**
+ * INFORME DE COSTE: aritmetica pura, 0 peticiones, sin clave y sin tocar la red.
+ *
+ * Responde a la pregunta de verdad: "¿cuanto cuesta un analisis y cuantos me da
+ * X euros?". La ENTRADA va casi fija (la foto y los prompts no cambian), pero
+ * la SALIDA la decide el modelo, asi que se informa como rango salvo que se
+ * fije con `--salida`.
+ *
+ * `entradaMedida` es la entrada del analisis ya medida (con `--foto`) o el
+ * valor medio conocido (`ENTRADA_MEDIDA`).
+ */
+function informeCoste(entradaMedida) {
+  const modelo = valorDe('--modelo') || CANDIDATOS[0];
+  const precio = PRECIOS[modelo];
+  if (!precio) {
+    console.error(`No tengo el precio de "${modelo}". Conozco: ${Object.keys(PRECIOS).join(', ')}.`);
+    process.exit(1);
+  }
+
+  const entrada = numero(valorDe('--entrada')) ?? entradaMedida;
+  const salidaFija = numero(valorDe('--salida'));
+  const salidas = salidaFija ? [salidaFija] : [SALIDA_MIN, SALIDA_MAX];
+  const cambio = numero(valorDe('--cambio')) ?? USD_POR_EUR;
+  const presupuestoEur = numero(valorDe('--presupuesto')) ?? 5;
+  const presupuestoUsd = presupuestoEur * cambio;
+
+  /** EUR con el cambio elegido (por defecto 1 EUR ~ 1,08 USD). */
+  const euros = (valor) => `${importe(valor / cambio)} EUR`;
+
+  // USD por analisis. Los tokens de pensamiento van en la salida, por eso
+  // "pensar mas" es lo que dispara la factura.
+  const costeDe = (salidaTokens) =>
+    (entrada * precio.entrada + salidaTokens * precio.salida) / 1_000_000;
+
+  const costes = salidas.map(costeDe);
+  const minimo = Math.min(...costes);
+  const maximo = Math.max(...costes);
+  const analisisMaximos = Math.floor(presupuestoUsd / minimo);
+  const analisisMinimos = Math.floor(presupuestoUsd / maximo);
+
+  console.log('\nCoste de UN analisis = 2 peticiones (foto -> ingredientes + recetas)');
+  console.log(
+    `  modelo    ${modelo} -> ${dosDecimales(precio.entrada)} / ${dosDecimales(precio.salida)} USD por millon (entrada / salida)`,
+  );
+
+  console.log(`  entrada   ${miles(entrada)} tokens (medidos)`);
+  console.log(
+    `  salida    ${rango(salidas[0], salidas[salidas.length - 1], miles)} tokens (estimados: 70-90 % de la factura)`,
+  );
+  console.log(`  coste     ${rango(minimo, maximo, dolares)}  ~  ${rango(minimo, maximo, euros)}`);
+  console.log(
+    `\n  con ${presupuestoEur} EUR (${dosDecimales(presupuestoUsd)} USD) -> ${rango(analisisMinimos, analisisMaximos, miles)} analisis`,
+  );
+  console.log(
+    `  capa gratuita: ${PETICIONES_GRATIS_DIA} peticiones/dia por modelo = ${Math.floor(PETICIONES_GRATIS_DIA / PETICIONES_POR_ANALISIS)} analisis/dia (0 EUR)`,
+  );
+  console.log('  con un 2.o modelo gratuito en GEMINI_FALLBACK_MODEL se dobla ese tope (contador aparte)');
+
+  console.log('\nOJO al pasar a pago: el proyecto sale del Free tier para siempre y Google NO');
+  console.log('pone tope de gasto por defecto. Antes de activar facturacion, pon alertas de');
+  console.log('presupuesto (1 EUR y 5 EUR) y limites de cuota en https://aistudio.google.com/rate-limit');
+  console.log('\nLa salida estimada se puede cambiar por la real: suma los campos `entrada` y');
+  console.log('`salida` de las lineas "[gemini] consumo" de los logs de Vercel y pasa el total:');
+  console.log('  npm run gemini:check --coste --entrada 1555 --salida 1300');
+}
+
+// `--coste` a secas no necesita clave: se resuelve aqui y se sale antes de
+// tocar la red. Con `--foto` se calcula despues, con los tokens medidos.
+if (coste && !foto) {
+  informeCoste(ENTRADA_MEDIDA);
+  process.exit(0);
+}
 
 /**
  * Lee la clave del entorno o de .env.local (sin imprimirla nunca).
@@ -157,8 +309,13 @@ if (foto) {
     console.error(JSON.stringify(body).slice(0, 400));
   } else {
     console.log(`\nFoto ${path.basename(foto)} (${kb} KB): ${body.totalTokens} tokens de entrada`);
-    console.log('La segunda llamada (recetas, sin foto) ronda los 150-400 tokens.');
-    console.log('Coste real por analisis = esos tokens de entrada + la salida (~1.000-1.500).');
+    // El paso 2 (recetas) no lleva foto: solo el texto de los ingredientes.
+    const entradaAnalisis = body.totalTokens + ENTRADA_RECETAS;
+    console.log(
+      `Analisis completo: ${body.totalTokens} (foto) + ~${ENTRADA_RECETAS} (recetas) = ~${entradaAnalisis} tokens de entrada`,
+    );
+    if (coste) informeCoste(entradaAnalisis);
+    else console.log('Para verlo en dinero, anade --coste a la misma orden (no gasta cuota).');
   }
 }
 
