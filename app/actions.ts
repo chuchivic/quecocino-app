@@ -129,6 +129,17 @@ function toFriendlyMessage(error: unknown): string {
   if (/API_KEY|api key|unauthorized|permission|403/i.test(message)) {
     return 'La clave de Gemini no es valida o no tiene permisos. Revisa GEMINI_API_KEY.';
   }
+  // 400 INVALID_ARGUMENT con "Unable to process input image": Gemini ha recibido
+  // los bytes pero no ha podido decodificarlos (fotos corruptas o truncadas,
+  // recortes de 0 px, formatos que el decodificador no traga). No es un problema
+  // del prompt ni de la cuota, asi que no reintentamos con el modelo de respaldo
+  // (daria el mismo 400): pedimos otra foto y seguimos.
+  if (/INVALID_ARGUMENT|invalid argument|Unable to process input image|invalid image|unsupported image/i.test(message)) {
+    return (
+      'No he podido leer esta foto (parece incompleta o en un formato que la IA no entiende). ' +
+      'Prueba a hacerla de nuevo o a convertirla a JPG antes de subirla.'
+    );
+  }
   // 503 = modelo saturado (lo mas habitual en la capa gratuita). Lo ponemos
   // ANTES que la cuota porque el mensaje de Google dice "high demand", no 429.
   if (/503|UNAVAILABLE|high demand|overloaded|saturad/i.test(message)) {
@@ -150,6 +161,13 @@ function toFriendlyMessage(error: unknown): string {
   }
   if (/fetch failed|ENOTFOUND/i.test(message)) {
     return 'No pudimos contactar con el servicio de IA. Intentalo de nuevo en unos segundos.';
+  }
+
+  // Si lo que llega es el JSON crudo del proveedor ({"error":{"code":400,...}}),
+  // NO se lo ensenamos al usuario: es ilegible y ademas filtra detalles internos.
+  // Con los mapeos de arriba ya cubrimos los casos frecuentes; esto es la red.
+  if (/^\s*[{[]/.test(message)) {
+    return 'No he podido procesar la respuesta de la IA. Intentalo de nuevo en un momento.';
   }
 
   // Errores propios ya redactados (assertTrustedImageUrl / downloadImageAsBase64).
