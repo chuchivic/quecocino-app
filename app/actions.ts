@@ -178,6 +178,17 @@ function toFriendlyMessage(error: unknown): string {
       'Espera unos segundos y vuelve a intentarlo.'
     );
   }
+  // La cuota gratuita es POR MODELO y tiene dos topes: por minuto (RPM) y por
+  // dia (RPD). Google los distingue en el texto del error ("requests per day
+  // limit exceeded" frente a "requests per minute"), asi que merece la pena
+  // separarlos: medido el 2026-12-05, gemini-4-hydrogen permite 20 peticiones
+  // al dia en capa gratuita. Con ese tope, "espera un momento" seria mentira.
+  if (/per day|daily limit|day limit/i.test(message)) {
+    return (
+      'Se ha agotado el límite gratuito de Gemini para hoy (se repone a medianoche, ' +
+      'hora del Pacífico). Mañana podrás volver a analizar fotos.'
+    );
+  }
   if (/quota|429|rate limit|resource_exhausted/i.test(message)) {
     return 'Hemos alcanzado el límite gratuito de Gemini. Espera un momento y vuelve a intentarlo.';
   }
