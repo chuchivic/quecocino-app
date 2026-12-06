@@ -84,6 +84,40 @@ export type AnalyzeFailure = {
 export type AnalyzeResult = AnalyzeSuccess | AnalyzeFailure;
 
 /**
+ * ===========================================================================
+ *  Sugerencias (components/SuggestionsButton.tsx)
+ * ===========================================================================
+ * Lo que el usuario escribe en el boton flotante. Vive aqui, junto al resto
+ * del contrato cliente/servidor, porque lo usan los dos lados: el formulario
+ * para construirlo y la Server Action para validarlo.
+ */
+export type SuggestionPayload = {
+  /** Texto libre de la sugerencia (ya recortado por el cliente). */
+  message: string;
+  /** Email de contacto, OPCIONAL: solo si quiere respuesta. */
+  email?: string;
+  /**
+   * Honeypot anti-bots: en el formulario es un campo oculto que un humano
+   * nunca rellena. Si llega con algo, el servidor lo descarta en silencio
+   * (ver lib/suggestions.ts) sin gastar ni un correo.
+   */
+  website?: string;
+};
+
+/** Respuesta de la Server Action de sugerencias. */
+export type SuggestionResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Tope de caracteres de una sugerencia.
+ *
+ * POR QUE 1000: entra de sobra una idea bien contada (unas 200 palabras) y,
+ * sobre todo, acota lo que puede crecer un abuso: 1000 caracteres × 3 al dia
+ * por IP es un correo pequeno, no un adjunto de 5 MB. Se valida en el cliente
+ * (`maxLength`) y otra vez en el servidor, que es el que manda.
+ */
+export const MAX_SUGGESTION_CHARS = 1000;
+
+/**
  * Estados posibles del flujo de la UI.
  *
  * `preparing` = reduciendo la foto en el propio movil (canvas). Es una fase
@@ -91,3 +125,4 @@ export type AnalyzeResult = AnalyzeSuccess | AnalyzeFailure;
  * nota, y asi el usuario no ve "analizando" mientras aun no se ha enviado nada.
  */
 export type AppStatus = 'idle' | 'preparing' | 'analyzing' | 'done' | 'error';
+

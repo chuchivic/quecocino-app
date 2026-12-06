@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
 import ServiceWorkerRegister from '@/components/ServiceWorkerRegister';
+import SuggestionsButton from '@/components/SuggestionsButton';
 
 /**
  * Tiempo maximo (segundos) que puede vivir una funcion de este segmento.
@@ -60,6 +61,11 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
     <html lang="es">
       <body className="min-h-dvh bg-stone-50">
         {children}
+        {/* Boton flotante de sugerencias. Va en el layout y no en la pagina
+            porque es global: si algun dia hay mas rutas, aparece en todas sin
+            acordarse de nada. El unico dato que manda al servidor es el texto
+            que escribe el usuario (ver lib/suggestions.ts). */}
+        <SuggestionsButton />
         {/* Registra /sw.js en produccion para que la PWA sea instalable. */}
         <ServiceWorkerRegister />
       </body>

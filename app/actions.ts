@@ -2,7 +2,14 @@
 
 import { extractIngredientsFromImage, suggestRecipesFromIngredients } from '@/lib/gemini';
 import { comprobarLimite, mensajeLimite } from '@/lib/limits';
-import { MAX_IMAGE_BYTES, type AnalyzeResult, type ImagePayload } from '@/lib/types';
+import { enviarSugerencia } from '@/lib/suggestions';
+import {
+  MAX_IMAGE_BYTES,
+  type AnalyzeResult,
+  type ImagePayload,
+  type SuggestionPayload,
+  type SuggestionResult,
+} from '@/lib/types';
 
 /**
  * ===========================================================================
@@ -354,8 +361,10 @@ function toFriendlyMessage(error: unknown): string {
   // La cuota gratuita es POR MODELO y tiene dos topes: por minuto (RPM) y por
   // dia (RPD). Google los distingue en el texto del error ("requests per day
   // limit exceeded" frente a "requests per minute"), asi que merece la pena
-  // separarlos: medido el 2026-12-05, gemini-4-hydrogen permite 20 peticiones
-  // al dia en capa gratuita. Con ese tope, "espera un momento" seria mentira.
+  // separarlos: medido el 2026-12-05, la capa gratuita permite 20 peticiones al
+  // dia por modelo (comprobado con gemini-4-hydrogen; la del modelo lite que
+  // usamos ahora se mide con `npm run gemini:check --probe`). Con ese tope,
+  // "espera un momento" seria mentira.
   if (/per day|daily limit|day limit/i.test(message)) {
     return (
       'Se ha agotado el límite gratuito de Gemini para hoy (se repone a medianoche, ' +
@@ -490,3 +499,27 @@ export async function analyzeIngredients(image: ImagePayload): Promise<AnalyzeRe
     return { ok: false, error: toFriendlyMessage(error) };
   }
 }
+
+/**
+ * ===========================================================================
+ *  Server Action "manda tu sugerencia" (boton flotante)
+ * ===========================================================================
+ * POR QUE AQUI Y NO EN UN API ROUTE: el formulario la importa y la llama como
+ * una funcion async normal, sin fetch manual y sin tipos duplicados. Ademas,
+ * Next le aplica la proteccion de origen/CSRF por defecto, que es justo lo que
+ * quieres en un formulario publico que acaba en tu bandeja de correo.
+ *
+ * QUE HACE EL SERVIDOR (y por que no se fia del cliente): el formulario ya
+ * limita a 1000 caracteres y valida el email, pero cualquiera puede llamar a
+ * esta accion directamente. Toda la validacion real vive en lib/suggestions.ts:
+ * honeypot, longitudes, formato del email y cupo por IP.
+ *
+ * DONDE ACABA EL TEXTO: en un correo (Resend). No se guarda en ningun sitio; si
+ * falta configuracion, queda en los logs de Vercel con el prefijo `[sugerencia]`.
+ * Ver lib/suggestions.ts y DEPLOY.md §3.
+ * ===========================================================================
+ */
+export async function sendSuggestion(payload: SuggestionPayload): Promise<SuggestionResult> {
+  return enviarSugerencia(payload);
+}
+

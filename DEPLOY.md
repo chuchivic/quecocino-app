@@ -75,15 +75,51 @@ Tres avisos que ahorran disgustos:
 - Las variables de entorno se **inyectan en tiempo de build**: si cambias una,
   hay que hacer *Deployments → ⋯ → Redeploy*, no basta con guardar.
 - **`GEMINI_MODEL` es opcional**: si no la creas, la app usa
-  `gemini-4-hydrogen`, que ya está en la **capa gratuita** de Google (no hay
-  factura mientras el proyecto siga en *Free tier*). Crearla solo sirve para
-  bajar a `gemini-3.5-flash-lite` (también gratuita, y la más barata si algún
-  día pasas a pago) sin tocar código.
+  `gemini-3.5-flash-lite`, el modelo **más barato** del catálogo y también de la
+  **capa gratuita** de Google (no hay factura mientras el proyecto siga en
+  *Free tier*). Crearla solo sirve para subir a `gemini-4-hydrogen` (mejor
+  redacción, 5x más caro: 1,50 / 7,50 frente a 0,30 / 2,50 USD por millón) sin
+  tocar código.
 - **`GEMINI_FALLBACK_MODEL` también es opcional** y no hace falta crearla: sin
-  ella, la app reintenta una vez con `gemini-3.5-flash-lite` cuando el modelo
+  ella, la app reintenta una vez con `gemini-4-hydrogen` cuando el modelo
   principal devuelve `429` (cuota gratuita agotada), `404` (modelo retirado) o
   `503` (saturado). La cuota gratuita es **por modelo**, así que el reintento
   suele salvar la petición. Pon `off` si algún día quieres desactivarlo.
+
+### 3 bis. Buzón de sugerencias (opcional, 5 min, 0 €)
+
+La app tiene un **botón flotante «Sugerencias»** (abajo a la derecha): quien la
+use puede escribir una idea y te llega **por correo**. Sin configurar nada el
+botón existe pero no envía (el texto solo queda en los logs), así que si lo has
+difundido, configúralo antes.
+
+1. Crea una cuenta gratuita en <https://resend.com> (3.000 correos/mes, 100/día).
+2. *API Keys → Create API Key* → copia la clave (empieza por `re_`).
+3. Añade estas variables en *Settings → Environment Variables*, marcando los
+   tres entornos, y luego haz *Redeploy*:
+
+| Nombre | Valor | ¿Sensible? |
+| --- | --- | --- |
+| `RESEND_API_KEY` | `re_...` | **sí** |
+| `SUGGESTIONS_TO` | `lezepo@gmail.com` (**el mismo** con el que abras Resend) | no |
+| `SUGGESTIONS_FROM` | `QuéCocino <onboarding@resend.dev>` | no |
+
+Tres cosas que ahorran disgustos:
+
+- **Con el remitente de pruebas (`onboarding@resend.dev`), Resend solo entrega en
+  la dirección de tu propia cuenta.** Para este caso es exactamente lo que
+  quieres (te escribes a ti). Si algún día quieres que llegue a otra dirección,
+  verifica un dominio en Resend y pon `SUGGESTIONS_FROM` con ese dominio.
+- **Los frenos ya están en el código** (`lib/suggestions.ts`): 3 sugerencias al
+  día por IP, 45 s entre envíos y un campo trampa (*honeypot*) que descarta a los
+  bots sin gastar correo.
+- **El email del usuario es opcional.** Si lo deja, el correo llega con
+  `reply_to` puesto: pulsas «Responder» en tu bandeja y le escribes directamente.
+
+✅ **Comprobación:** en producción pulsa el botón, envía algo y mira tu bandeja.
+En *Logs* de Vercel debe aparecer `[sugerencia] enviada`. Si aparece
+`[sugerencia] sin proveedor de correo configurado`, faltan las variables o el
+*Redeploy*.
 
 ---
 
@@ -116,6 +152,7 @@ funciona sin errores de configuración.
 - [ ] DevTools → *Network*: la petición de la Server Action pesa menos de 1 MB
 - [ ] Recargar conserva las recetas y **no** guarda ninguna imagen
       (*Application → Local Storage* solo muestra `quecocino:last-result:v1`)
+- [ ] El botón **«Sugerencias»** abre el panel, envía y el correo llega (§3 bis)
 - [ ] En el móvil: «Añadir a pantalla de inicio» y la cámara se abre directamente
 
 ---
@@ -144,11 +181,13 @@ queda para ti. Si quieres el doble de margen:
       gasto por defecto**: sin tope, un bucle cuesta dinero de verdad.
 - [ ] **Deployment Protection** en Vercel (`ssoProtection`): público si lo
       difundes, protegido si es solo para ti.
-- [ ] **Confirma el modelo de respaldo**: `node scripts/gemini-check.mjs --probe`
-      después del reset de cuota. `gemini-3.5-flash-lite` tiene contador propio
-      y dobla la capacidad, pero solo si de verdad tiene cupo ese día.
+- [ ] **Confirma el cupo de los dos modelos**: `node scripts/gemini-check.mjs
+      --probe` después del reset de cuota. El principal es
+      `gemini-3.5-flash-lite` (barato y rápido) y el respaldo
+      `gemini-4-hydrogen`; cada uno gasta **su propio contador**, así que el
+      reintento dobla la capacidad, pero solo si de verdad hay cupo ese día.
 
-La app ya frena por sí misma a **2 análisis / 10 min por IP**, **4 al día por IP**
+La app ya frena por sí misma a **2 análisis / 5 min por IP**, **4 al día por IP**
 y **10 al día en total** (`lib/limits.ts`), así que un bucle no puede vaciarte el
 día. Lo que ese límite **no** puede hacer es darte más cuota: eso es lo de arriba.
 
@@ -242,11 +281,14 @@ sirve para validar la idea sin cuenta en ningún sitio.
 | La cámara no se abre en el móvil | Estás entrando por `http://` o por la IP de la LAN | Usa la URL `https://…vercel.app` |
 | `504 Gateway Timeout` al analizar | La región de funciones está lejos o Gemini tarda | Cambia *Function Region* a `fra1`/`cdg1`; el tiempo de la función ya está subido a 60 s en `app/layout.tsx` (`maxDuration`) |
 | Se queda en «Analizando tu foto…» y no termina nunca | La función moría por el `maxDuration` por defecto (10 s) antes de que Gemini respondiera | Ya corregido en el código: 60 s en `app/layout.tsx`, presupuesto de 45 s en `app/actions.ts` y 20 s por intento en `lib/gemini.ts`. Si aún así pasa, mira *Logs* y revisa la *Function Region* |
-| Log `503 UNAVAILABLE ... high demand` seguido de `Reintentando con gemini-3.5-flash-lite` | El modelo gratuito está saturado un momento (normal en Free tier) | Nada que hacer: es el respaldo automático. Si el respaldo también falla, la UI muestra «Gemini está saturado» y basta reintentar |
+| Log `503 UNAVAILABLE ... high demand` seguido de `Reintentando con gemini-4-hydrogen` | El modelo gratuito está saturado un momento (normal en Free tier) | Nada que hacer: es el respaldo automático. Si el respaldo también falla, la UI muestra «Gemini está saturado» y basta reintentar |
 | `429` de Gemini | Cuota gratuita por minuto agotada | Espera un minuto o activa facturación |
 | El build falla con `npm ci` | `package-lock.json` no coincide con `package.json` | Ejecuta `npm install` en local y haz commit del lock |
 | Cambio una variable de entorno y no surte efecto | Vercel sigue usando la del deployment anterior | *Deployments → ⋯ → Redeploy* |
 | Al recargar aparecen recetas de antes | Están en `localStorage` del usuario (a propósito) | "Nueva foto" las borra; en el servidor no hay nada guardado |
+| El botón «Sugerencias» dice que el buzón no está disponible | Faltan `RESEND_API_KEY` / `SUGGESTIONS_TO` o no se ha hecho *Redeploy* | Añádelas en *Settings → Environment Variables* y redespliega (§3 bis). El texto queda en *Logs* con `[sugerencia]` |
+| Resend responde `403 ... domain is not verified` | `SUGGESTIONS_FROM` usa un dominio que no has verificado | Usa `onboarding@resend.dev` (solo entrega a tu propio correo) o verifica el dominio en Resend |
+| Llega el correo pero no puedo responder al usuario | No dejó email (es opcional) | Nada que hacer; el campo `reply_to` solo se rellena si lo escribe |
 
 ---
 
@@ -260,30 +302,30 @@ sirve para validar la idea sin cuenta en ningún sitio.
 2. **Create API key** → *Create API key in new project* (o elige un proyecto
    existente) → copia la cadena `AIza…` (~39 caracteres).
 3. No hay que habilitar nada más: esa clave sirve para la Gemini API y la app usa
-   el modelo `gemini-4-hydrogen` (por defecto en `lib/gemini.ts`).
+   el modelo `gemini-3.5-flash-lite` (por defecto en `lib/gemini.ts`).
 
-   > **Modelo: qué poner y qué no.** La app usa `gemini-4-hydrogen` por defecto y
-   > **está incluido en la capa gratuita**: la tabla de precios de Google marca
-   > *Free Tier: Free of charge* en entrada y salida, así que mientras el
-   > proyecto siga en *Free tier* no hay factura. Los 1,50 / 7,50 USD por millón
-   > solo se aplican si algún día pasas a un tier de pago.
+   > **Modelo: qué poner y qué no.** La app usa `gemini-3.5-flash-lite` por
+   > defecto: es el **más barato** del catálogo (0,30 / 2,50 USD por millón) y
+   > **está incluido en la capa gratuita** (la tabla de precios de Google marca
+   > *Free Tier: Free of charge* en entrada y salida), así que mientras el
+   > proyecto siga en *Free tier* no hay factura.
    >
    > `gemini-2.0-flash` está **apagado** por Google (la API responde 404) y
    > `gemini-3.8-flash` está en la lista de modelos a migrar: su relevo oficial
    > es `gemini-4-hydrogen`. `gemini-4-neon` y `gemini-4-carbon` **no tienen capa
    > gratuita** (solo pago), así que no los uses para este MVP.
    >
-   > Si quieres el modelo más rápido y el más barato de todos define
-   > `GEMINI_MODEL=gemini-3.5-flash-lite` (también gratuito; 0,30 / 2,50 USD por
-   > millón si algún día pasas a pago). Para cambiarlo **no hace falta desplegar
-   > código**: basta editar la variable en Vercel y hacer *Redeploy*.
+   > Si un día quieres **mejor redacción** y te da igual pagar 5x más (o sigues
+   > en Free tier y quieres probar), define `GEMINI_MODEL=gemini-4-hydrogen`.
+   > Para cambiarlo **no hace falta desplegar código**: basta editar la variable
+   > en Vercel y hacer *Redeploy*.
    >
    > Además, sin configurar nada, la app reintenta una sola vez con
-   > `gemini-3.5-flash-lite` si el modelo principal devuelve `429` (cuota
-   > gratuita agotada), `404` (modelo retirado) o `503` (saturado). La cuota
-   > gratuita se cuenta **por modelo**, así que el reintento suele salvar la
-   > petición; en los logs de Vercel verás
-   > `[gemini] gemini-4-hydrogen fallo (...). Reintentando con gemini-3.5-flash-lite...`.
+   > `gemini-4-hydrogen` si el modelo principal devuelve `429` (cuota gratuita
+   > agotada), `404` (modelo retirado) o `503` (saturado). La cuota gratuita se
+   > cuenta **por modelo**, así que el reintento suele salvar la petición; en los
+   > logs de Vercel verás
+   > `[gemini] gemini-3.5-flash-lite fallo (...). Reintentando con gemini-4-hydrogen...`.
    >
    > **Tiempos (no lo toques salvo que sepas lo que haces).** El SDK de Google
    > reintenta 5 veces por su cuenta ante `429`/`5xx` (backoff de 1 s, 2 s, 4 s,

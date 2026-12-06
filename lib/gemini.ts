@@ -44,19 +44,25 @@ import type { Recipe, Seasoning } from './types';
  */
 
 /**
- * MODELO PRINCIPAL.
+ * MODELO PRINCIPAL: el mas BARATO disponible en la capa gratuita.
  *
- * `gemini-4-hydrogen` es el relevo oficial de `gemini-3.8-flash` / `gemini-2.5-flash`
- * (Google retira esas generaciones): rapido, multimodal (texto, imagen, video,
- * audio, PDF), 1M de contexto y, sobre todo, **incluido en la capa gratuita**.
- * La tabla de precios de Google marca "Free Tier: Free of charge" tanto en
- * entrada como en salida; los 1,50 / 7,50 USD por millon solo aplican si el
- * proyecto pasa a un tier de pago.
+ * `gemini-3.5-flash-lite` es un modelo "lite": sigue siendo multimodal (lee la
+ * foto del paso 1) pero con la tabla de precios mas baja de todo el catalogo
+ * utilizable -> 0,30 / 2,50 USD por millon de tokens, frente a los 1,50 / 7,50
+ * de `gemini-4-hydrogen`. Y sigue estando en la CAPA GRATUITA: la tabla de
+ * Google marca "Free Tier: Free of charge" en entrada y salida, asi que hoy no
+ * hay factura. La diferencia se nota el dia que el proyecto pase a pago (~5x
+ * mas barato) y, de paso, en la latencia, que es la mitad.
+ *
+ * QUE SE GANA EN NUMEROS: con 2 llamadas por analisis y salidas de ~1k tokens,
+ * un analisis pasa de ~0,0091-0,0203 USD (hydrogen) a ~0,0027-0,0065 USD
+ * (lite). Con 5 EUR de credito eso son ~835-1.990 analisis en vez de ~265-590.
  *
  * Alternativas, cambiando solo `GEMINI_MODEL` en Vercel (sin tocar codigo):
- *  - `gemini-3.5-flash-lite` -> TAMBIEN GRATIS, y ademas el mas barato
- *    (0,30 / 2,50 USD por millon) y el mas rapido. Lo usamos como respaldo
- *    automatico, ver `DEFAULT_FALLBACK_GEMINI_MODEL`.
+ *  - `gemini-4-hydrogen` -> el relevo oficial de `gemini-3.8-flash` /
+ *    `gemini-2.5-flash`: redacta algo mejor, tambien es gratuito, pero es 5x
+ *    mas caro y mas lento. Lo usamos como RESPALDO automatico, ver
+ *    `DEFAULT_FALLBACK_GEMINI_MODEL`.
  *  - `gemini-4-neon` / `gemini-4-carbon` -> mas razonamiento, pero NO estan en
  *    la capa gratuita (solo de pago) y son 2-13x mas caros. No los necesitamos.
  *  - `gemini-2.0-flash` -> APAGADO. No volver a ponerlo: la API devuelve 404.
@@ -65,15 +71,28 @@ import type { Recipe, Seasoning } from './types';
  * convencion nueva; los Gemini 4 se llaman por nombre clave (carbon/neon/
  * hydrogen) y no llevan la palabra "flash".
  *
+ * QUE SE PIERDE YENDO AL BARATO: un "lite" razona menos, asi que en fotos muy
+ * cargadas o con ingredientes poco comunes el inventario puede salir algo mas
+ * corto. Se asume a proposito: `normalizeIngredients` ya limpia y acota la
+ * salida, el respaldo (hydrogen) entra solo cuando el modelo falla, y si algun
+ * dia la calidad de las recetas se queda corta se sube el principal con
+ * `GEMINI_MODEL=gemini-4-hydrogen` sin desplegar codigo.
+ *
  * COSTE REAL DEL MVP: dos llamadas por analisis y salidas de ~1k tokens dejan
  * el consumo muy por debajo de la cuota gratuita. Mientras el proyecto siga en
  * Free tier no hay factura; y si algun dia se agota, lo que llega es un 429
  * ("RESOURCE_EXHAUSTED"), nunca un cargo sorpresa.
  */
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 /**
  * MODELO DE RESPALDO (gratuito tambien).
+ *
+ * Aqui va `gemini-4-hydrogen` y no otro "lite" por dos motivos:
+ *  1) Tiene que ser OTRO modelo (si fuera el mismo, `getFallbackModelName`
+ *     devuelve `null`): reintentar contra el mismo contador repetiria el error.
+ *  2) Es el modelo maduro del catalogo, asi que sirve tanto de "segundo
+ *     contador de cuota" como de red de seguridad si el lite se retira.
  *
  * La cuota del plan gratuito es POR MODELO y POR PROYECTO. Eso permite un
  * truco muy util en un MVP sin presupuesto: si el modelo principal devuelve
@@ -93,13 +112,14 @@ const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
  *
  * Se puede desactivar con `GEMINI_FALLBACK_MODEL=off`.
  */
-const DEFAULT_FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_FALLBACK_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 /**
  * Modelo efectivo. Se puede sobreescribir con la variable de entorno
- * GEMINI_MODEL (util para bajar coste a `gemini-3.5-flash-lite` sin desplegar
- * codigo nuevo). Se lee en cada peticion, no al importar el modulo, para que un
- * cambio de variable en Vercel no exija reiniciar nada raro.
+ * GEMINI_MODEL (util para subir calidad a `gemini-4-hydrogen`, o para probar
+ * cualquier otro, sin desplegar codigo nuevo). Se lee en cada peticion, no al
+ * importar el modulo, para que un cambio de variable en Vercel no exija
+ * reiniciar nada raro.
  */
 function getModelName(): string {
   return process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;

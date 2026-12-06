@@ -37,8 +37,9 @@ const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 /** Modelos que la app puede usar sin pasar a pago (capa gratuita). */
 const CANDIDATOS = [
-  process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen',
-  process.env.GEMINI_FALLBACK_MODEL?.trim() || 'gemini-3.5-flash-lite',
+  // El primero es el principal: `--coste` y `countTokens` miden con este.
+  process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+  process.env.GEMINI_FALLBACK_MODEL?.trim() || 'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
   'gemini-2.5-flash-lite',
 ].filter((model, index, all) => model && all.indexOf(model) === index);

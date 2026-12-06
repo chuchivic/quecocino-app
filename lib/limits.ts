@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { headers } from 'next/headers';
+import { ipDelCliente } from '@/lib/ip';
 
 /**
  * ===========================================================================
@@ -7,9 +7,10 @@ import { headers } from 'next/headers';
  * ===========================================================================
  * POR QUE EXISTE: la Server Action `analyzeIngredients` es publica. Cualquiera
  * que tenga el enlace puede llamarla en bucle y agotar la cuota gratuita de
- * Gemini en segundos (20 peticiones/dia por modelo = ~10 analisis/dia). Con un
- * `for` de 20 POST se acaba el dia. No hay login, asi que la unica frontera
- * barata es un contador por IP.
+ * Gemini en segundos (medido: 20 peticiones/dia por modelo = ~10 analisis/dia;
+ * el modelo lite que usamos ahora puede tener mas, se comprueba con
+ * `npm run gemini:check --probe`). Con un `for` de 20 POST se acaba el dia. No
+ * hay login, asi que la unica frontera barata es un contador por IP.
  *
  * QUE PROTEGE (y que no):
  *  - Protege la CUOTA: nada llega a Gemini si este modulo dice que no.
@@ -35,8 +36,16 @@ import { headers } from 'next/headers';
  * ===========================================================================
  */
 
-/** Ventana deslizante corta: frena el bucle sin molestar a un uso normal. */
-const VENTANA_MS = 10 * 60 * 1000;
+/**
+ * Ventana deslizante corta: frena el bucle sin molestar a un uso normal.
+ *
+ * 2 analisis cada 5 minutos. Antes la ventana era de 10 minutos y sobraba
+ * margen para castigar a quien solo estaba probando: el uso normal es UN
+ * analisis, y con 5 minutos alguien que prueba dos fotos seguidas no tiene que
+ * esperar diez. El freno que de verdad protege la cuota sigue siendo el diario
+ * (4 por IP y 10 globales), no este.
+ */
+const VENTANA_MS = 5 * 60 * 1000;
 const MAX_POR_VENTANA = 2;
 
 /** Tope por IP y dia. Un usuario normal hace 1-2 analisis; 4 da aire. */
@@ -46,9 +55,12 @@ const MAX_POR_DIA = 4;
  * Tope global del proceso y dia.
  *
  * POR QUE 10: la capa gratuita son 20 peticiones/dia por modelo y un analisis
- * gasta 2, asi que el techo real es ~10 analisis/dia (mas los que caigan al
- * modelo de respaldo, que tiene contador aparte). Cortar aqui es lo que convierte
- * un 429 de Google ("cuota agotada") en un mensaje en castellano que se entiende.
+ * gasta 2, asi que el techo real es ~10 analisis/dia por modelo (mas los que
+ * caigan al modelo de respaldo, que tiene contador aparte). Cortar aqui es lo
+ * que convierte un 429 de Google ("cuota agotada") en un mensaje en castellano
+ * que se entiende. Se deja en 10 a proposito aunque el modelo principal sea
+ * ahora el mas barato: subirlo sin medir antes la cuota real de ese modelo solo
+ * cambiaria un aviso claro por un 429 de Google.
  */
 const MAX_GLOBAL_DIA = 10;
 
@@ -104,29 +116,6 @@ function msHastaMedianoche(): number {
   const ahora = new Date();
   const manana = Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate() + 1);
   return manana - ahora.getTime();
-}
-
-/**
- * IP del cliente segun los headers que pone la plataforma.
- *
- * En Vercel `x-forwarded-for` es fiable (lo pone el borde, no el cliente). En
- * local no hay ninguna, asi que devolvemos una constante para que el limite
- * siga funcionando en `npm run dev`.
- */
-async function ipDelCliente(): Promise<string> {
-  try {
-    const store = await headers();
-    const forwarded = store.get('x-forwarded-for');
-    if (forwarded) {
-      const primera = forwarded.split(',')[0]?.trim();
-      if (primera) return primera;
-    }
-    return store.get('x-real-ip')?.trim() || 'local';
-  } catch {
-    // Fuera de una peticion (o un runtime sin headers) no hay IP: agrupamos
-    // todo bajo 'local'. Preferimos un contador imperfecto a romper la accion.
-    return 'local';
-  }
 }
 
 /** sha256(sal | dia | ip) recortado: sirve para contar, no para identificar. */

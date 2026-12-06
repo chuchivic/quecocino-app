@@ -23,9 +23,10 @@ el **texto** de las recetas (`localStorage`), nunca la imagen.
 | Framework | Next.js 15 (App Router) + TypeScript | Server Actions = cero boilerplate de API |
 | Estilos | Tailwind CSS 3.4 (mobile-first) | Iterar UI sin salir del JSX |
 | Imagen | `canvas` en el navegador → JPEG ~1600 px | ~300 KB en vez de 4 MB, sin EXIF y sin almacenar nada |
-| Visión IA | Google Gemini `gemini-4-hydrogen` (`@google/genai`) | Rápido, multimodal y **gratuito** (capa *Free tier*), con `gemini-3.5-flash-lite` de respaldo automático |
+| Visión IA | Google Gemini `gemini-3.5-flash-lite` (`@google/genai`) | El **más barato** del catálogo (0,30 / 2,50 USD por millón), multimodal y **gratuito** (capa *Free tier*), con `gemini-4-hydrogen` de respaldo automático |
 | Estado | `useState` / `useEffect` | Nada de librerías: el estado vive en la sesión |
 | Persistencia | `localStorage` (solo texto) | Que recargar o bloquear el móvil no borre las recetas |
+| Correo | Resend (API HTTP con `fetch`) | Recibir las sugerencias del botón flotante sin SDK ni SMTP |
 | Auth / BD / Storage | **Ninguno** | El MVP es anónimo y no almacena fotos |
 
 ---
@@ -43,11 +44,14 @@ quecocino-app/
 ├─ components/
 │  ├─ ImageUploader.tsx   # Zona de drop + cámara (capture="environment")
 │  ├─ RecipeCard.tsx      # Tarjeta: lo que tienes / te falta / para realzar / pasos
-│  └─ ServiceWorkerRegister.tsx
+│  ├─ ServiceWorkerRegister.tsx
+│  └─ SuggestionsButton.tsx # Botón flotante "Sugerencias" -> correo
 ├─ lib/
 │  ├─ gemini.ts           # Cliente Gemini + PROMPTS + esquemas JSON + normalizadores
 │  ├─ history.ts          # Últimas recetas en localStorage (solo texto)
 │  ├─ imageCompress.ts    # Reducción a JPEG 1600 px en el navegador (sin EXIF)
+│  ├─ ip.ts               # IP del cliente (para los contadores anti-abuso)
+│  ├─ suggestions.ts      # Buzón de sugerencias: valida, frena y envía el correo
 │  └─ types.ts            # Tipos y constantes compartidas cliente/servidor
 ├─ public/
 │  ├─ icon-192.png · icon-512.png · icon-maskable-512.png · apple-touch-icon.png
@@ -101,6 +105,12 @@ GEMINI_API_KEY=AIza...
 
 Opcionales (ninguna hace falta para arrancar): `GEMINI_MODEL` y
 `GEMINI_FALLBACK_MODEL`, explicadas dentro de `.env.local.example`.
+
+Para que el **botón flotante «Sugerencias»** te mande un correo hacen falta
+`RESEND_API_KEY`, `SUGGESTIONS_TO` y (opcional) `SUGGESTIONS_FROM`. Sin ellas el
+texto solo se escribe en los logs del servidor (`[sugerencia] ...`) y el usuario
+ve un aviso honesto. Paso a paso en
+[`DEPLOY.md` §3 bis](./DEPLOY.md#3-bis-buzón-de-sugerencias-opcional-5-min-0-).
 
 ### 3.4 Iconos (opcional, ya vienen generados)
 
@@ -236,9 +246,9 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
 - **Sin base de datos ni historial de servidor.** Lo que se guarda vive en el
   navegador del usuario; en otro dispositivo no aparece.
 - **Límite de uso en memoria, no exacto.** `lib/limits.ts` corta a **2 análisis
-  cada 10 minutos por IP**, **4 al día por IP** y **10 al día en total**, porque
-  la capa gratuita de Gemini son ~10 análisis/día (20 peticiones, 2 por
-  análisis). El contador vive en la memoria de cada instancia de Vercel, así que
+  cada 5 minutos por IP**, **4 al día por IP** y **10 al día en total**, porque
+  la capa gratuita de Gemini son ~10 análisis/día por modelo (20 peticiones, 2
+  por análisis). El contador vive en la memoria de cada instancia de Vercel, así que
   con varias instancias o tras un arranque en frío empieza de cero: es un freno
   real contra un bucle de peticiones, **no** un contador de facturación. Para
   exactitud haría falta Upstash Redis / Vercel KV.
@@ -252,6 +262,10 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
   1600 px no se llega ni de lejos; solo afecta a HEIC que el navegador no pueda
   recomprimir.
 - **Service worker sin caché.** Solo sirve para que la PWA sea instalable.
+- **El buzón de sugerencias depende de Resend.** Si faltan `RESEND_API_KEY` /
+  `SUGGESTIONS_TO`, el botón responde que no está disponible y el texto queda en
+  los logs (`[sugerencia] ...`). Sus frenos (3/día por IP, 45 s entre envíos)
+  viven igual de en memoria que los del análisis, con la misma limitación.
 
 ---
 
@@ -290,5 +304,6 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
 - [ ] `npm run dev` levanta en `http://localhost:3000`
 - [ ] Una foto devuelve ingredientes + 3 recetas con "te falta" y "para realzar"
 - [ ] Recargar la página conserva las recetas (texto) y no la foto
+- [ ] El botón «Sugerencias» envía (y, si configuraste Resend, el correo llega)
 - [ ] `npm run typecheck` y `npm run build` terminan sin errores
 - [ ] En el móvil aparece la opción "Añadir a pantalla de inicio"

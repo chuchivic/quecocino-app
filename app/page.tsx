@@ -232,7 +232,7 @@ export default function HomePage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col px-4 pb-16 pt-8 sm:pt-12">
+    <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col px-4 pb-28 pt-8 sm:pt-12">
       <header className="text-center">
         <span className="inline-flex items-center gap-2 rounded-full bg-nevera-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-nevera-800">
           QuéCocino
