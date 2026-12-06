@@ -162,7 +162,7 @@ export default function SuggestionsButton() {
         onClick={abrir}
         aria-haspopup="dialog"
         aria-expanded={abierto}
-        className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] right-4 z-40 inline-flex items-center gap-2 rounded-full bg-nevera-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-nevera-900/25 transition hover:bg-nevera-700 active:scale-[0.98]"
+        className="fixed bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)] right-4 z-40 inline-flex items-center gap-2 rounded-full bg-nevera-600 px-4 py-3 text-base font-semibold text-white shadow-lg shadow-nevera-900/25 transition hover:bg-nevera-700 active:scale-[0.98]"
       >
         <IconoBombilla />
         <span>Sugerencias</span>
@@ -186,10 +186,10 @@ export default function SuggestionsButton() {
           >
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h2 id="sugerencias-titulo" className="text-lg font-bold text-stone-900">
+                <h2 id="sugerencias-titulo" className="text-xl font-bold text-stone-900">
                   ¿Qué mejorarías?
                 </h2>
-                <p className="mt-1 text-sm leading-relaxed text-stone-600">
+                <p className="mt-1 text-base leading-relaxed text-stone-600">
                   Cuéntanos qué te falta o qué cambiarías. Nos llega por WhatsApp y lo leemos
                   nosotros, no un robot.
                 </p>
@@ -215,8 +215,8 @@ export default function SuggestionsButton() {
                 >
                   <IconoWhatsApp className="h-7 w-7" />
                 </span>
-                <p className="text-base font-semibold text-stone-900">Tu sugerencia está lista</p>
-                <p className="text-sm leading-relaxed text-stone-600">
+                <p className="text-lg font-semibold text-stone-900">Tu sugerencia está lista</p>
+                <p className="text-base leading-relaxed text-stone-600">
                   Pulsa el botón: se abrirá WhatsApp con el texto ya escrito y solo tendrás que
                   darle a enviar.
                 </p>
@@ -225,7 +225,7 @@ export default function SuggestionsButton() {
                   href={enlace}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-nevera-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99]"
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-nevera-600 px-5 py-3.5 text-base font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99]"
                 >
                   <IconoWhatsApp />
                   Abrir WhatsApp
@@ -234,7 +234,7 @@ export default function SuggestionsButton() {
                   ref={cerrarRef}
                   type="button"
                   onClick={cerrar}
-                  className="w-full rounded-2xl border border-stone-300 bg-white px-5 py-3 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 active:scale-[0.99]"
+                  className="w-full rounded-2xl border border-stone-300 bg-white px-5 py-3 text-base font-semibold text-stone-700 transition hover:bg-stone-50 active:scale-[0.99]"
                 >
                   Cerrar
                 </button>
@@ -244,7 +244,7 @@ export default function SuggestionsButton() {
                 <div>
                   <label
                     htmlFor="sugerencia-mensaje"
-                    className="text-xs font-semibold uppercase tracking-wide text-stone-500"
+                    className="text-sm font-semibold uppercase tracking-wide text-stone-600"
                   >
                     Tu sugerencia
                   </label>
@@ -257,9 +257,9 @@ export default function SuggestionsButton() {
                     rows={4}
                     required
                     placeholder="Ej.: me gustaría poder decir que no tengo horno…"
-                    className="mt-1.5 w-full resize-none rounded-2xl border border-stone-300 bg-white px-4 py-3 text-sm text-stone-800 placeholder:text-stone-400 focus:border-nevera-500 focus:outline-none focus:ring-2 focus:ring-nevera-200"
+                    className="mt-1.5 w-full resize-none rounded-2xl border border-stone-300 bg-white px-4 py-3 text-base text-stone-800 placeholder:text-stone-400 focus:border-nevera-500 focus:outline-none focus:ring-2 focus:ring-nevera-200"
                   />
-                  <p className="mt-1 text-right text-[11px] text-stone-400">
+                  <p className="mt-1 text-right text-xs text-stone-500">
                     {mensaje.length}/{MAX_SUGGESTION_CHARS}
                   </p>
                 </div>
@@ -281,7 +281,7 @@ export default function SuggestionsButton() {
                 {error ? (
                   <p
                     role="alert"
-                    className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+                    className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-base leading-relaxed text-red-800"
                   >
                     {error}
                   </p>
@@ -290,12 +290,12 @@ export default function SuggestionsButton() {
                 <button
                   type="submit"
                   disabled={!puedeEnviar}
-                  className="w-full rounded-2xl bg-nevera-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
+                  className="w-full rounded-2xl bg-nevera-600 px-5 py-3.5 text-base font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
                 >
                   {enviando ? 'Preparando…' : 'Continuar en WhatsApp'}
                 </button>
 
-                <p className="text-center text-[11px] leading-relaxed text-stone-400">
+                <p className="text-center text-xs leading-relaxed text-stone-500">
                   Sin registro y sin base de datos: el mensaje sale desde tu propio WhatsApp y no
                   se guarda en ningún sitio.
                 </p>

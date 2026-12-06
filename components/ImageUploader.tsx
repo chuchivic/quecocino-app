@@ -109,7 +109,7 @@ export default function ImageUploader({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled}
-              className="flex-1 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 transition active:scale-[0.99] disabled:opacity-50"
+              className="flex-1 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-base font-medium text-stone-700 transition active:scale-[0.99] disabled:opacity-50"
             >
               Cambiar foto
             </button>
@@ -117,7 +117,7 @@ export default function ImageUploader({
               type="button"
               onClick={() => cameraInputRef.current?.click()}
               disabled={disabled}
-              className="flex-1 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 transition active:scale-[0.99] disabled:opacity-50"
+              className="flex-1 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-base font-medium text-stone-700 transition active:scale-[0.99] disabled:opacity-50"
             >
               Repetir foto
             </button>
@@ -159,10 +159,10 @@ export default function ImageUploader({
           </span>
 
           <div>
-            <p className="text-base font-semibold text-stone-800">
+            <p className="text-lg font-semibold text-stone-800">
               Haz una foto o súbela desde la galería
             </p>
-            <p className="mt-1 text-sm text-stone-500">
+            <p className="mt-1 text-base leading-relaxed text-stone-600">
               Vale cualquier foto de ingredientes: nevera, encimera, despensa o mercado. Con buena
               luz se reconocen mejor.
             </p>
@@ -173,7 +173,7 @@ export default function ImageUploader({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled}
-              className="rounded-xl bg-stone-900 px-5 py-3 text-sm font-semibold text-white transition active:scale-[0.99] disabled:opacity-50"
+              className="rounded-xl bg-stone-900 px-5 py-3 text-base font-semibold text-white transition active:scale-[0.99] disabled:opacity-50"
             >
               Elegir de la galería
             </button>
@@ -181,7 +181,7 @@ export default function ImageUploader({
               type="button"
               onClick={() => cameraInputRef.current?.click()}
               disabled={disabled}
-              className="rounded-xl border border-stone-300 bg-white px-5 py-3 text-sm font-semibold text-stone-700 transition active:scale-[0.99] disabled:opacity-50"
+              className="rounded-xl border border-stone-300 bg-white px-5 py-3 text-base font-semibold text-stone-700 transition active:scale-[0.99] disabled:opacity-50"
             >
               Hacer foto
             </button>

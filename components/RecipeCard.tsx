@@ -29,28 +29,30 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
       <header className="flex items-start gap-3">
         <span
           aria-hidden="true"
-          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-nevera-100 text-sm font-bold text-nevera-700"
+          className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-nevera-100 text-base font-bold text-nevera-700"
         >
           {index + 1}
         </span>
         <div className="min-w-0">
-          <h3 className="text-lg font-semibold leading-snug text-stone-900">{recipe.title}</h3>
+          <h3 className="text-xl font-bold leading-snug text-stone-900 sm:text-2xl">
+            {recipe.title}
+          </h3>
           {recipe.summary ? (
-            <p className="mt-1 text-sm text-stone-600">{recipe.summary}</p>
+            <p className="mt-1.5 text-base leading-relaxed text-stone-600">{recipe.summary}</p>
           ) : null}
         </div>
       </header>
 
       {recipe.ingredientsUsed.length > 0 ? (
         <section className="mt-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+          <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-600">
             Usa lo que tienes
           </h4>
           <ul className="mt-2 flex flex-wrap gap-2">
             {recipe.ingredientsUsed.map((ingredient) => (
               <li
                 key={`${recipe.title}-${ingredient}`}
-                className="rounded-full bg-nevera-50 px-3 py-1 text-xs font-medium capitalize text-nevera-800 ring-1 ring-inset ring-nevera-200"
+                className="rounded-full bg-nevera-50 px-3 py-1.5 text-sm font-medium capitalize text-nevera-800 ring-1 ring-inset ring-nevera-200"
               >
                 {ingredient}
               </li>
@@ -64,14 +66,14 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
            informacion para decidir (o para la lista de la compra), nunca un
            requisito, y no debe confundirse con lo que si tienes (verde). */
         <section className="mt-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-            Te falta <span className="font-normal normal-case text-stone-400">(opcional)</span>
+          <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-600">
+            Te falta <span className="font-normal normal-case text-stone-500">(opcional)</span>
           </h4>
           <ul className="mt-2 flex flex-wrap gap-2">
             {recipe.optionalIngredients.map((ingredient) => (
               <li
                 key={`${recipe.title}-missing-${ingredient}`}
-                className="rounded-full border border-dashed border-stone-300 bg-white px-3 py-1 text-xs font-medium capitalize text-stone-500"
+                className="rounded-full border border-dashed border-stone-300 bg-white px-3 py-1.5 text-sm font-medium capitalize text-stone-600"
               >
                 {ingredient}
               </li>
@@ -86,9 +88,9 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
            Se muestran dosis y momento porque una especia sin cantidad no
            ayuda a nadie; el motivo va debajo, en una linea por especia. */
         <section className="mt-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+          <h4 className="text-sm font-semibold uppercase tracking-wide text-amber-700">
             Para realzar{' '}
-            <span className="font-normal normal-case text-amber-600/80">(opcional)</span>
+            <span className="font-normal normal-case text-amber-700">(opcional)</span>
           </h4>
           <ul className="mt-2 flex flex-wrap gap-2">
             {recipe.seasonings.map((seasoning) => {
@@ -97,22 +99,22 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
               return (
                 <li
                   key={`${recipe.title}-seasoning-${seasoning.name}`}
-                  className="rounded-full bg-amber-50 px-3 py-1 text-xs text-amber-900 ring-1 ring-inset ring-amber-200"
+                  className="rounded-full bg-amber-50 px-3 py-1.5 text-sm text-amber-900 ring-1 ring-inset ring-amber-200"
                 >
                   <span className="font-semibold capitalize">{seasoning.name}</span>
-                  {detail ? <span className="ml-1 text-amber-800/80">{detail}</span> : null}
+                  {detail ? <span className="ml-1 text-amber-800">{detail}</span> : null}
                 </li>
               );
             })}
           </ul>
 
           {recipe.seasonings.some((seasoning) => seasoning.why) ? (
-            <ul className="mt-2 space-y-1">
+            <ul className="mt-2 space-y-1.5">
               {recipe.seasonings.map((seasoning) =>
                 seasoning.why ? (
                   <li
                     key={`${recipe.title}-why-${seasoning.name}`}
-                    className="text-xs leading-relaxed text-stone-500"
+                    className="text-sm leading-relaxed text-stone-600"
                   >
                     <span className="capitalize">{seasoning.name}</span>: {seasoning.why}
                   </li>
@@ -124,13 +126,16 @@ export default function RecipeCard({ recipe, index }: RecipeCardProps) {
       ) : null}
 
       <section className="mt-4">
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">Pasos</h4>
-        <ol className="mt-2 space-y-2">
+        <h4 className="text-sm font-semibold uppercase tracking-wide text-stone-600">Pasos</h4>
+        <ol className="mt-3 space-y-3">
           {recipe.steps.map((step, stepIndex) => (
-            <li key={`${recipe.title}-step-${stepIndex}`} className="flex gap-3 text-sm text-stone-700">
+            <li
+              key={`${recipe.title}-step-${stepIndex}`}
+              className="flex gap-3 text-base leading-relaxed text-stone-800"
+            >
               <span
                 aria-hidden="true"
-                className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-stone-100 text-[11px] font-semibold text-stone-600"
+                className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-stone-100 text-xs font-semibold text-stone-700"
               >
                 {stepIndex + 1}
               </span>

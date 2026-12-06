@@ -234,13 +234,13 @@ export default function HomePage() {
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col px-4 pb-28 pt-8 sm:pt-12">
       <header className="text-center">
-        <span className="inline-flex items-center gap-2 rounded-full bg-nevera-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-nevera-800">
+        <span className="inline-flex items-center gap-2 rounded-full bg-nevera-100 px-3 py-1 text-xs font-semibold uppercase tracking-widest text-nevera-800">
           QuéCocino
         </span>
         <h1 className="mt-4 text-4xl font-extrabold tracking-tight text-stone-900 sm:text-5xl">
           ¿Qué cocino hoy?
         </h1>
-        <p className="mx-auto mt-3 max-w-md text-base text-stone-600">
+        <p className="mx-auto mt-3 max-w-md text-lg leading-relaxed text-stone-600">
           Haz una foto de tu nevera, tu encimera o tu despensa y te digo qué puedes cocinar con lo
           que hay.
         </p>
@@ -260,7 +260,7 @@ export default function HomePage() {
         {/* Microcopy de confianza: la fricción número uno de una app que pide
             una foto es "¿qué vais a hacer con ella?". Se responde aquí, en
             minúscula y sin letra pequeña de verdad. */}
-        <p className="text-center text-xs text-stone-400">
+        <p className="text-center text-sm text-stone-500">
           Sin registro. Tu foto no se guarda: se analiza al momento y se descarta.
         </p>
 
@@ -269,7 +269,7 @@ export default function HomePage() {
           onClick={handleGenerate}
           // Requisito del MVP: el botón solo se habilita cuando hay imagen.
           disabled={!canGenerate}
-          className="w-full rounded-2xl bg-nevera-600 px-6 py-4 text-base font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
+          className="w-full rounded-2xl bg-nevera-600 px-6 py-4 text-lg font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
         >
           Generar recetas
         </button>
@@ -288,11 +288,11 @@ export default function HomePage() {
               aria-hidden="true"
               className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-nevera-200 border-t-nevera-600"
             />
-            <p className="text-sm text-stone-600">
+            <p className="text-base text-stone-700">
               {loadingPhase === 'ingredients' ? 'Analizando tu foto...' : 'Buscando recetas...'}
               {status === 'analyzing' ? (
                 /* Math.max evita el feo "(0 s)" en el primer segundo. */
-                <span className="text-stone-400"> ({Math.max(elapsedSeconds, 1)} s)</span>
+                <span className="text-stone-500"> ({Math.max(elapsedSeconds, 1)} s)</span>
               ) : null}
             </p>
           </div>
@@ -301,7 +301,7 @@ export default function HomePage() {
         {error ? (
           <div
             role="alert"
-            className="space-y-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            className="space-y-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-base leading-relaxed text-red-800"
           >
             <p>{error}</p>
             {/* Reintentar sin volver a elegir la foto: se reutiliza la imagen ya
@@ -310,7 +310,7 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={handleGenerate}
-                className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 transition hover:bg-red-100 active:scale-[0.99]"
+                className="rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-800 transition hover:bg-red-100 active:scale-[0.99]"
               >
                 Reintentar
               </button>
@@ -322,13 +322,13 @@ export default function HomePage() {
       {status === 'done' && recipes.length > 0 ? (
         <section className="mt-10 animate-fade-up">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-xl font-bold text-stone-900">
+            <h2 className="text-2xl font-bold text-stone-900">
               Esto es lo que puedes cocinar hoy:
             </h2>
             <button
               type="button"
               onClick={handleReset}
-              className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 transition hover:bg-stone-50"
+              className="shrink-0 rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-semibold text-stone-700 transition hover:bg-stone-50"
             >
               Nueva foto
             </button>
@@ -337,7 +337,7 @@ export default function HomePage() {
           {restored ? (
             /* Aviso honesto: lo que se guarda es el TEXTO de las recetas en este
                dispositivo, no la foto. */
-            <p className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2 text-xs leading-relaxed text-stone-500">
+            <p className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2 text-sm leading-relaxed text-stone-600">
               Estas son tus últimas recetas: las guardamos en este dispositivo para que no las
               pierdas al cerrar la app. La foto no se guarda.
             </p>
@@ -347,14 +347,14 @@ export default function HomePage() {
               Si el modelo se ha colado con algo, el usuario lo ve al instante. */}
           {ingredients.length > 0 ? (
             <div className="mt-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
-              <p className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+              <p className="text-sm font-semibold uppercase tracking-wide text-stone-600">
                 Hemos visto {ingredients.length} ingrediente{ingredients.length === 1 ? '' : 's'}
               </p>
               <ul className="mt-2 flex flex-wrap gap-2">
                 {ingredients.map((ingredient) => (
                   <li
                     key={ingredient}
-                    className="rounded-full bg-stone-100 px-3 py-1 text-xs font-medium capitalize text-stone-700"
+                    className="rounded-full bg-stone-100 px-3 py-1.5 text-sm font-medium capitalize text-stone-700"
                   >
                     {ingredient}
                   </li>
@@ -365,7 +365,7 @@ export default function HomePage() {
 
           {/* Leyenda: los tres colores de las tarjetas, explicados una vez y
               arriba (para no repetirlo en cada receta). */}
-          <p className="mt-3 text-[11px] leading-relaxed text-stone-400">
+          <p className="mt-3 text-sm leading-relaxed text-stone-500">
             Verde: lo que tienes. Ámbar: especias que realzan el plato. Gris punteado: lo que te
             falta y es opcional.
           </p>
@@ -379,14 +379,14 @@ export default function HomePage() {
           <button
             type="button"
             onClick={handleReset}
-            className="mt-6 w-full rounded-2xl border border-stone-300 bg-white px-6 py-3.5 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 active:scale-[0.99]"
+            className="mt-6 w-full rounded-2xl border border-stone-300 bg-white px-6 py-3.5 text-base font-semibold text-stone-700 transition hover:bg-stone-50 active:scale-[0.99]"
           >
             Probar con otra foto
           </button>
         </section>
       ) : null}
 
-      <footer className="mt-auto pt-12 text-center text-xs leading-relaxed text-stone-400">
+      <footer className="mt-auto pt-12 text-center text-sm leading-relaxed text-stone-500">
         <p>
           QuéCocino · MVP anónimo. Las fotos no se guardan en ningún sitio: se envían a Gemini para
           leerlas y se descartan al generar las recetas.

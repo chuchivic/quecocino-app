@@ -16,6 +16,9 @@ body {
   @apply bg-stone-50 text-stone-900 antialiased;
   /* Evita el rebote blanco al hacer scroll dentro de una PWA en iOS */
   overscroll-behavior-y: none;
+  /* iOS no infla el texto al girar el movil (mantiene la escala que disenamos) */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 /* Respetamos a quien prefiere menos movimiento (accesibilidad) */
