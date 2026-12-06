@@ -26,7 +26,7 @@ el **texto** de las recetas (`localStorage`), nunca la imagen.
 | Visión IA | Google Gemini `gemini-3.5-flash-lite` (`@google/genai`) | El **más barato** del catálogo (0,30 / 2,50 USD por millón), multimodal y **gratuito** (capa *Free tier*), con `gemini-4-hydrogen` de respaldo automático |
 | Estado | `useState` / `useEffect` | Nada de librerías: el estado vive en la sesión |
 | Persistencia | `localStorage` (solo texto) | Que recargar o bloquear el móvil no borre las recetas |
-| Correo | Resend (API HTTP con `fetch`) | Recibir las sugerencias del botón flotante sin SDK ni SMTP |
+| Sugerencias | Enlace `wa.me` generado en el servidor | Recibirlas en el móvil sin cuenta de empresa, plantillas ni coste por mensaje |
 | Auth / BD / Storage | **Ninguno** | El MVP es anónimo y no almacena fotos |
 
 ---
@@ -45,13 +45,13 @@ quecocino-app/
 │  ├─ ImageUploader.tsx   # Zona de drop + cámara (capture="environment")
 │  ├─ RecipeCard.tsx      # Tarjeta: lo que tienes / te falta / para realzar / pasos
 │  ├─ ServiceWorkerRegister.tsx
-│  └─ SuggestionsButton.tsx # Botón flotante "Sugerencias" -> correo
+│  └─ SuggestionsButton.tsx # Botón flotante "Sugerencias" -> enlace de WhatsApp
 ├─ lib/
 │  ├─ gemini.ts           # Cliente Gemini + PROMPTS + esquemas JSON + normalizadores
 │  ├─ history.ts          # Últimas recetas en localStorage (solo texto)
 │  ├─ imageCompress.ts    # Reducción a JPEG 1600 px en el navegador (sin EXIF)
 │  ├─ ip.ts               # IP del cliente (para los contadores anti-abuso)
-│  ├─ suggestions.ts      # Buzón de sugerencias: valida, frena y envía el correo
+│  ├─ suggestions.ts      # Buzón de sugerencias: valida, frena y genera el enlace `wa.me`
 │  └─ types.ts            # Tipos y constantes compartidas cliente/servidor
 ├─ public/
 │  ├─ icon-192.png · icon-512.png · icon-maskable-512.png · apple-touch-icon.png
@@ -106,11 +106,11 @@ GEMINI_API_KEY=AIza...
 Opcionales (ninguna hace falta para arrancar): `GEMINI_MODEL` y
 `GEMINI_FALLBACK_MODEL`, explicadas dentro de `.env.local.example`.
 
-Para que el **botón flotante «Sugerencias»** te mande un correo hacen falta
-`RESEND_API_KEY`, `SUGGESTIONS_TO` y (opcional) `SUGGESTIONS_FROM`. Sin ellas el
-texto solo se escribe en los logs del servidor (`[sugerencia] ...`) y el usuario
-ve un aviso honesto. Paso a paso en
-[`DEPLOY.md` §3 bis](./DEPLOY.md#3-bis-buzón-de-sugerencias-opcional-5-min-0-).
+Para que el **botón flotante «Sugerencias»** te llegue por WhatsApp hace falta
+una sola variable, `SUGGESTIONS_WHATSAPP` (tu número en formato internacional,
+sin `+`: `34600111222`). Sin ella el texto solo se escribe en los logs del
+servidor (`[sugerencia] ...`) y el usuario ve un aviso honesto. Paso a paso en
+[`DEPLOY.md` §3 bis](./DEPLOY.md#3-bis-buzón-de-sugerencias-opcional-2-min-0-).
 
 ### 3.4 Iconos (opcional, ya vienen generados)
 
@@ -262,10 +262,12 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
   1600 px no se llega ni de lejos; solo afecta a HEIC que el navegador no pueda
   recomprimir.
 - **Service worker sin caché.** Solo sirve para que la PWA sea instalable.
-- **El buzón de sugerencias depende de Resend.** Si faltan `RESEND_API_KEY` /
-  `SUGGESTIONS_TO`, el botón responde que no está disponible y el texto queda en
-  los logs (`[sugerencia] ...`). Sus frenos (3/día por IP, 45 s entre envíos)
-  viven igual de en memoria que los del análisis, con la misma limitación.
+- **El buzón de sugerencias depende de `SUGGESTIONS_WHATSAPP`.** Si falta, el
+  botón responde que no está disponible y el texto queda en los logs
+  (`[sugerencia] ...`). No envía mensajes por sí solo: devuelve un enlace
+  `wa.me` y el usuario le da a enviar (WhatsApp prohíbe lo contrario sin cuenta
+  de empresa). Sus frenos (3/día por IP, 45 s entre envíos) viven igual de en
+  memoria que los del análisis, con la misma limitación.
 
 ---
 
@@ -304,6 +306,6 @@ escritorio): ahí se envía el original tal cual, con sus metadatos.
 - [ ] `npm run dev` levanta en `http://localhost:3000`
 - [ ] Una foto devuelve ingredientes + 3 recetas con "te falta" y "para realzar"
 - [ ] Recargar la página conserva las recetas (texto) y no la foto
-- [ ] El botón «Sugerencias» envía (y, si configuraste Resend, el correo llega)
+- [ ] El botón «Sugerencias» prepara el enlace y el mensaje llega a tu WhatsApp (si configuraste `SUGGESTIONS_WHATSAPP`)
 - [ ] `npm run typecheck` y `npm run build` terminan sin errores
 - [ ] En el móvil aparece la opción "Añadir a pantalla de inicio"

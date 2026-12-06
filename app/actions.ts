@@ -507,16 +507,18 @@ export async function analyzeIngredients(image: ImagePayload): Promise<AnalyzeRe
  * POR QUE AQUI Y NO EN UN API ROUTE: el formulario la importa y la llama como
  * una funcion async normal, sin fetch manual y sin tipos duplicados. Ademas,
  * Next le aplica la proteccion de origen/CSRF por defecto, que es justo lo que
- * quieres en un formulario publico que acaba en tu bandeja de correo.
+ * quieres en un formulario publico que acaba en tu movil.
  *
  * QUE HACE EL SERVIDOR (y por que no se fia del cliente): el formulario ya
- * limita a 1000 caracteres y valida el email, pero cualquiera puede llamar a
- * esta accion directamente. Toda la validacion real vive en lib/suggestions.ts:
- * honeypot, longitudes, formato del email y cupo por IP.
+ * limita a 1000 caracteres, pero cualquiera puede llamar a esta accion
+ * directamente. Toda la validacion real vive en lib/suggestions.ts: honeypot,
+ * longitudes y cupo por IP.
  *
- * DONDE ACABA EL TEXTO: en un correo (Resend). No se guarda en ningun sitio; si
- * falta configuracion, queda en los logs de Vercel con el prefijo `[sugerencia]`.
- * Ver lib/suggestions.ts y DEPLOY.md §3.
+ * DONDE ACABA EL TEXTO: en tu WhatsApp, pero NO automaticamente. El servidor
+ * solo devuelve un enlace `wa.me` con el texto escrito; el numero de destino no
+ * esta en el HTML ni en el bundle del navegador. El usuario le da a enviar desde
+ * su propia app. Si falta configuracion, el texto queda en los logs de Vercel
+ * con el prefijo `[sugerencia]`. Ver lib/suggestions.ts y DEPLOY.md §3 bis.
  * ===========================================================================
  */
 export async function sendSuggestion(payload: SuggestionPayload): Promise<SuggestionResult> {

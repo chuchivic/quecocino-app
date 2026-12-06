@@ -86,40 +86,55 @@ Tres avisos que ahorran disgustos:
   `503` (saturado). La cuota gratuita es **por modelo**, así que el reintento
   suele salvar la petición. Pon `off` si algún día quieres desactivarlo.
 
-### 3 bis. Buzón de sugerencias (opcional, 5 min, 0 €)
+### 3 bis. Buzón de sugerencias (opcional, 2 min, 0 €)
 
 La app tiene un **botón flotante «Sugerencias»** (abajo a la derecha): quien la
-use puede escribir una idea y te llega **por correo**. Sin configurar nada el
-botón existe pero no envía (el texto solo queda en los logs), así que si lo has
-difundido, configúralo antes.
+use puede escribir una idea y te llega **por WhatsApp**. Sin configurar nada el
+botón existe pero no prepara nada (el texto solo queda en los logs), así que si
+lo has difundido, configúralo antes.
 
-1. Crea una cuenta gratuita en <https://resend.com> (3.000 correos/mes, 100/día).
-2. *API Keys → Create API Key* → copia la clave (empieza por `re_`).
-3. Añade estas variables en *Settings → Environment Variables*, marcando los
-   tres entornos, y luego haz *Redeploy*:
+**Cómo funciona, para que no te sorprenda:** la app **no envía mensajes sola**.
+El servidor valida el texto y devuelve un enlace `https://wa.me/<tu-numero>?text=…`
+con la sugerencia ya escrita; el usuario pulsa *Continuar en WhatsApp* y luego le
+da a enviar en su propia app. Llega como un mensaje normal de una persona.
+
+¿Por qué así y no automático? Porque WhatsApp **prohíbe** escribir a un número
+que no te ha escrito antes: eso exige cuenta de empresa verificada (Meta
+Business), plantillas aprobadas y pago por mensaje (~0,02-0,08 € en España). El
+enlace hace el mismo trabajo a coste cero, sin cuenta ni verificación.
+
+1. Añade esta variable en *Settings → Environment Variables*, marcando los tres
+   entornos, y luego haz *Redeploy*:
 
 | Nombre | Valor | ¿Sensible? |
 | --- | --- | --- |
-| `RESEND_API_KEY` | `re_...` | **sí** |
-| `SUGGESTIONS_TO` | `lezepo@gmail.com` (**el mismo** con el que abras Resend) | no |
-| `SUGGESTIONS_FROM` | `QuéCocino <onboarding@resend.dev>` | no |
+| `SUGGESTIONS_WHATSAPP` | tu número con prefijo de país y **sin `+`**: `34600111222` | no, pero es un dato personal |
 
-Tres cosas que ahorran disgustos:
+Cuatro cosas que ahorran disgustos:
 
-- **Con el remitente de pruebas (`onboarding@resend.dev`), Resend solo entrega en
-  la dirección de tu propia cuenta.** Para este caso es exactamente lo que
-  quieres (te escribes a ti). Si algún día quieres que llegue a otra dirección,
-  verifica un dominio en Resend y pon `SUGGESTIONS_FROM` con ese dominio.
+- **Sin `+`, sin espacios y sin el `0` delante.** `+34 600 11 12 22` →
+  `34600111222`. Con `600111222` a secas el enlace abre un chat que no existe.
+- **No lleva `NEXT_PUBLIC_`**, y es a propósito: así el número no aparece en el
+  HTML ni en el JavaScript que se descarga el navegador. Solo existe en el
+  servidor y viaja en la respuesta a un formulario enviado, con honeypot y cupo
+  por delante; los bots que rastrean números de WhatsApp en el código no lo
+  encuentran. **Si no quieres asociar tu móvil personal**, usa un número
+  secundario (una eSIM de prepago) y no hay que tocar nada más.
 - **Los frenos ya están en el código** (`lib/suggestions.ts`): 3 sugerencias al
   día por IP, 45 s entre envíos y un campo trampa (*honeypot*) que descarta a los
-  bots sin gastar correo.
-- **El email del usuario es opcional.** Si lo deja, el correo llega con
-  `reply_to` puesto: pulsas «Responder» en tu bandeja y le escribes directamente.
+  bots sin gastar cupo.
+- **El número del usuario no se pide.** Al escribirte desde su propio WhatsApp,
+  el chat te queda abierto y puedes responderle ahí mismo.
 
-✅ **Comprobación:** en producción pulsa el botón, envía algo y mira tu bandeja.
-En *Logs* de Vercel debe aparecer `[sugerencia] enviada`. Si aparece
-`[sugerencia] sin proveedor de correo configurado`, faltan las variables o el
-*Redeploy*.
+✅ **Comprobación:** antes de desplegar, abre
+`https://wa.me/34600111222?text=hola` (con tu número) en el navegador: debe
+abrirse WhatsApp con «hola» ya escrito. En producción pulsa el botón, escribe una
+sugerencia y comprueba que, tras *Continuar en WhatsApp* y enviar, te llega a tu
+chat. En *Logs* de Vercel aparece `[sugerencia] enlace generado` con el número
+enmascarado. Si aparece `[sugerencia] sin numero de WhatsApp configurado`, falta
+la variable o el *Redeploy*; si aparece
+`[sugerencia] SUGGESTIONS_WHATSAPP no parece un numero valido`, al valor le
+sobran o le faltan dígitos (deben ser entre 8 y 15).
 
 ---
 
@@ -152,7 +167,7 @@ funciona sin errores de configuración.
 - [ ] DevTools → *Network*: la petición de la Server Action pesa menos de 1 MB
 - [ ] Recargar conserva las recetas y **no** guarda ninguna imagen
       (*Application → Local Storage* solo muestra `quecocino:last-result:v1`)
-- [ ] El botón **«Sugerencias»** abre el panel, envía y el correo llega (§3 bis)
+- [ ] El botón **«Sugerencias»** abre el panel, prepara el enlace y el mensaje llega a tu WhatsApp (§3 bis)
 - [ ] En el móvil: «Añadir a pantalla de inicio» y la cámara se abre directamente
 
 ---
@@ -286,9 +301,10 @@ sirve para validar la idea sin cuenta en ningún sitio.
 | El build falla con `npm ci` | `package-lock.json` no coincide con `package.json` | Ejecuta `npm install` en local y haz commit del lock |
 | Cambio una variable de entorno y no surte efecto | Vercel sigue usando la del deployment anterior | *Deployments → ⋯ → Redeploy* |
 | Al recargar aparecen recetas de antes | Están en `localStorage` del usuario (a propósito) | "Nueva foto" las borra; en el servidor no hay nada guardado |
-| El botón «Sugerencias» dice que el buzón no está disponible | Faltan `RESEND_API_KEY` / `SUGGESTIONS_TO` o no se ha hecho *Redeploy* | Añádelas en *Settings → Environment Variables* y redespliega (§3 bis). El texto queda en *Logs* con `[sugerencia]` |
-| Resend responde `403 ... domain is not verified` | `SUGGESTIONS_FROM` usa un dominio que no has verificado | Usa `onboarding@resend.dev` (solo entrega a tu propio correo) o verifica el dominio en Resend |
-| Llega el correo pero no puedo responder al usuario | No dejó email (es opcional) | Nada que hacer; el campo `reply_to` solo se rellena si lo escribe |
+| El botón «Sugerencias» dice que el buzón no está disponible | Falta `SUGGESTIONS_WHATSAPP` o no se ha hecho *Redeploy* | Añádela en *Settings → Environment Variables* y redespliega (§3 bis). El texto queda en *Logs* con `[sugerencia]` |
+| El enlace de WhatsApp abre un chat que no existe | Al número le falta el prefijo de país o le sobra el `0` delante | `34600111222`: sin `+`, sin espacios y sin el 0 inicial |
+| Log `[sugerencia] SUGGESTIONS_WHATSAPP no parece un numero valido` | El valor tiene menos de 8 o más de 15 dígitos | Corrige la variable y *Redeploy* (§3 bis) |
+| Llega el mensaje pero no sé quién es | Es lo esperado: no se pide ningún dato | Responde en el mismo chat de WhatsApp; el mensaje le llegará |
 
 ---
 

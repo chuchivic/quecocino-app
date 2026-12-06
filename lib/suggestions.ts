@@ -4,30 +4,42 @@
  * ===========================================================================
  * POR QUE EXISTE: la app es anonima (sin login, sin base de datos), asi que no
  * hay ningun canal para que quien la usa cuente nada. Este modulo recibe el
- * texto del boton flotante (components/SuggestionsButton.tsx) y lo manda por
- * correo.
+ * texto del boton flotante (components/SuggestionsButton.tsx) y devuelve un
+ * enlace de WhatsApp con la sugerencia ya escrita.
  *
  * POR QUE NI BASE DE DATOS NI COLA: una sugerencia es un evento raro (unas
  * pocas al dia). Guardarla exigiria una tabla, un panel y un cron de limpieza a
- * cambio de nada. El correo ES el panel: llega a la bandeja, se responde desde
- * ahi y se archiva.
+ * cambio de nada. El chat de WhatsApp ES el panel: llega al movil, se responde
+ * desde ahi y se archiva.
  *
- * COMO SE ENVIA (sin dependencias nuevas): la API HTTP de Resend con `fetch`.
- * No hace falta SDK ni SMTP: son ~20 lineas frente a un paquete mas en
- * package.json. Variables de entorno:
- *   RESEND_API_KEY   -> clave de <https://resend.com/api-keys>   (obligatoria)
- *   SUGGESTIONS_TO   -> tu correo, el que recibe las sugerencias (obligatoria)
- *   SUGGESTIONS_FROM -> remitente (opcional; por defecto el de pruebas)
- * Ver DEPLOY.md §3 para el paso a paso.
+ * POR QUE WHATSAPP Y NO CORREO: llega al instante y la respuesta sale del mismo
+ * chat, con lo que ni siquiera hace falta pedirle un email al usuario. Ademas
+ * no hay proveedor que configurar: ni clave, ni dominio que verificar, ni
+ * bandeja de entrada. 0 EUR y 0 cuentas.
+ *
+ * COMO SE ENVIA (ojo, no es automatico): WhatsApp no deja escribir a un numero
+ * que no te ha escrito antes sin cuenta de empresa verificada y plantillas de
+ * pago (~0,02-0,08 EUR por mensaje en Espana). Lo que hacemos es generar
+ * `https://wa.me/<numero>?text=...`: al pulsarlo se abre WhatsApp con el texto
+ * escrito y el usuario solo tiene que darle a enviar. Es oficial, gratis y no
+ * se puede marcar como spam.
+ *
+ * EL NUMERO NO SE PUBLICA: no esta en el HTML ni en el bundle del navegador
+ * (nada de NEXT_PUBLIC_). Vive solo en el servidor y viaja unicamente en la
+ * respuesta a un formulario enviado, con honeypot y cupo por delante. Los
+ * rastreadores que buscan numeros de WhatsApp en el codigo fuente no lo
+ * encuentran. Variable de entorno:
+ *   SUGGESTIONS_WHATSAPP -> numero en formato internacional SIN "+"
+ *                           (ej. 34600111222). Ver DEPLOY.md §3 bis.
  *
  * QUE PASA SI NO ESTA CONFIGURADO: no se pierde nada. El texto se escribe en
  * los logs de Vercel con el prefijo `[sugerencia]` y el usuario ve un aviso
  * honesto en vez de un "gracias" que seria mentira.
  *
- * PRIVACIDAD: no se guarda nada en el servidor. Al correo viajan el texto, el
- * email SI lo ha dejado, la fecha y datos tecnicos sin identificar (pagina de
- * origen y navegador). La IP solo se usa para contar envios y se hashea antes
- * de tocar memoria (igual que en lib/limits.ts).
+ * PRIVACIDAD: no se guarda nada en el servidor. Al enlace viajan el texto y
+ * datos tecnicos sin identificar (pagina de origen y navegador). La IP solo se
+ * usa para contar envios y se hashea antes de tocar memoria (igual que en
+ * lib/limits.ts).
  * ===========================================================================
  */
 import 'server-only';
@@ -44,26 +56,15 @@ import {
 /** Longitud minima: por debajo de esto no hay sugerencia, hay un "ok". */
 const MIN_MENSAJE_CHARS = 5;
 
-/** Un email mas largo que esto no es un email, es un ataque. */
-const MAX_EMAIL_CHARS = 160;
-
-/** Validacion deliberadamente laxa: que entre "nombre+etiqueta@dominio.es". */
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
-const RESEND_ENDPOINT = 'https://api.resend.com/emails';
-
 /**
- * Remitente por defecto.
+ * Tope del texto que viaja dentro del enlace.
  *
- * `onboarding@resend.dev` es el dominio de pruebas de Resend: sirve para
- * mandarte correos A TI mismo sin verificar ningun dominio, que es justo este
- * caso. Cuando tengas dominio propio (o lo verifiques en Resend), define
- * `SUGGESTIONS_FROM` con algo tipo "QuéCocino <hola@tudominio.com>".
+ * `wa.me` mete el mensaje en la URL (`?text=`), y a partir de ~2000 caracteres
+ * de texto empieza a fallar en WhatsApp Web y en algun navegador movil. Con
+ * MAX_SUGGESTION_CHARS (1000) mas la cabecera nunca llegamos aqui, pero el
+ * recorte es la red de seguridad: un enlace tiene que caber siempre.
  */
-const REMITENTE_POR_DEFECTO = 'QuéCocino <onboarding@resend.dev>';
-
-/** Tope de espera del POST a Resend: no dejamos la accion colgada. */
-const TIMEOUT_ENVIO_MS = 10_000;
+const TEXT_MAX_CHARS = 1500;
 
 /**
  * Frenos anti-abuso, en memoria del proceso (mismo criterio que lib/limits.ts).
@@ -119,8 +120,9 @@ type Cupo = { permitido: true; clave: string } | { permitido: false; error: stri
 
 /**
  * Comprueba el cupo y, si pasa, ANOTA el envio (no es una consulta: gastar
- * cupo es el efecto de llamarla). Si luego el correo falla, `devolverCupo`
- * deshace la anotacion para no castigar al usuario por un fallo nuestro.
+ * cupo es el efecto de llamarla). Si luego no se puede preparar el enlace,
+ * `devolverCupo` deshace la anotacion para no castigar al usuario por un fallo
+ * nuestro.
  */
 function comprobarCupo(ip: string): Cupo {
   try {
@@ -189,46 +191,39 @@ function devolverCupo(clave: string): void {
   if (marcas.length === 0) estado().marcas.delete(clave);
 }
 
-/** Escapa el texto del usuario antes de meterlo en el HTML del correo. */
-function escaparHtml(texto: string): string {
-  return texto
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-type Proveedor = {
-  apiKey: string;
-  /** Correo que recibe la sugerencia (el tuyo). */
-  destino: string;
-  /** Quien figura como remitente. */
-  remitente: string;
-};
-
 /**
- * Lee la configuracion del buzon. Devuelve `null` si falta lo imprescindible,
- * que es el estado normal en local hasta que rellenas `.env.local`.
+ * Lee el numero de WhatsApp del buzon.
+ *
+ * Devuelve `null` si no esta configurado, que es el estado normal en local
+ * hasta que rellenas `.env.local`. Se aceptan "+", espacios y guiones porque es
+ * lo que uno copia de su propio perfil; `wa.me` solo quiere digitos.
+ *
+ * SE EXIGE PREFIJO DE PAIS: "600111222" a secas generaria un enlace que abre
+ * WhatsApp con un numero que no existe. Antes de darlo por bueno, comprueba que
+ * el enlace abre TU chat (ver DEPLOY.md §3 bis).
  */
-function leerProveedor(): Proveedor | null {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const destino = process.env.SUGGESTIONS_TO?.trim();
+function leerNumero(): string | null {
+  const crudo = process.env.SUGGESTIONS_WHATSAPP?.trim();
+  if (!crudo) return null;
 
-  if (!apiKey || !destino) return null;
+  const digitos = crudo.replace(/\D/g, '');
 
-  return {
-    apiKey,
-    destino,
-    remitente: process.env.SUGGESTIONS_FROM?.trim() || REMITENTE_POR_DEFECTO,
-  };
+  // 8 digitos es un fijo corto; 15 es el maximo de E.164.
+  if (digitos.length < 8 || digitos.length > 15) {
+    console.warn('[sugerencia] SUGGESTIONS_WHATSAPP no parece un numero valido', {
+      digitos: digitos.length,
+    });
+    return null;
+  }
+
+  return digitos;
 }
 
 /**
- * Datos de contexto para el correo: de que pagina viene y con que navegador.
+ * Datos de contexto: de que pagina viene y con que navegador.
  *
  * Sin esto, una sugerencia del tipo "no me funciona" es imposible de reproducir.
- * No se guarda la IP ni el email de la cuenta de Google (no hay cuenta).
+ * No se guarda la IP ni ningun dato de la cuenta de Google (no hay cuenta).
  */
 async function contextoPeticion(): Promise<{ origen: string; agente: string }> {
   try {
@@ -239,92 +234,54 @@ async function contextoPeticion(): Promise<{ origen: string; agente: string }> {
 
     return { origen: origen.slice(0, 200), agente: agente.slice(0, 200) };
   } catch {
-    // Sin headers (tests, scripts): el correo se manda igual, solo que sin pistas.
+    // Sin headers (tests, scripts): el enlace se genera igual, solo que sin pistas.
     return { origen: 'desconocida', agente: '' };
   }
 }
 
-type DatosCorreo = {
-  mensaje: string;
-  /** Email opcional del usuario ('' si no lo ha dejado). */
-  email: string;
-  origen: string;
-  agente: string;
-  fecha: Date;
-};
-
 /**
- * POST a la API de Resend.
+ * Construye el enlace `wa.me` con el texto ya escrito.
  *
- * POR QUE `reply_to`: si el usuario deja su email, basta pulsar "Responder" en
- * la bandeja para escribirle; no hay que copiar direcciones a mano.
+ * POR QUE UN ENLACE Y NO UN ENVIO: ver la cabecera del archivo. Resumen: mandar
+ * un WhatsApp a un numero que no te ha escrito antes exige cuenta de empresa
+ * verificada y plantillas de pago. El enlace es gratis, oficial y lo pulsa una
+ * persona, asi que ademas no hay nada que se pueda marcar como spam.
+ *
+ * QUE VIAJA: el texto tal cual mas dos datos tecnicos sin identificar (pagina de
+ * origen y navegador). El email ya no se pide: la respuesta sale del mismo chat.
  */
-async function enviarConResend(proveedor: Proveedor, datos: DatosCorreo): Promise<void> {
-  const { mensaje, email, origen, agente, fecha } = datos;
-
-  // Version en texto plano: la que se lee en el movil y la que sobrevive a
-  // cualquier cliente de correo que bloquee el HTML.
-  const texto = [
+function construirEnlace(
+  numero: string,
+  mensaje: string,
+  origen: string,
+  agente: string,
+  fecha: Date,
+): string {
+  const lineas = [
+    'Sugerencia para QuéCocino',
+    '',
     mensaje,
     '',
     '---',
-    `Recibida: ${fecha.toISOString()}`,
     `Página: ${origen}`,
-    email ? `Contacto: ${email}` : 'Contacto: (no ha dejado email)',
-    `Navegador: ${agente || 'desconocido'}`,
-  ].join('\n');
+    agente ? `Navegador: ${agente}` : null,
+    `Generada: ${fecha.toISOString()}`,
+  ].filter((linea): linea is string => linea !== null);
 
-  const cuerpo = escaparHtml(mensaje).replace(/\n/g, '<br />');
+  const texto = lineas.join('\n').slice(0, TEXT_MAX_CHARS);
 
-  const html = `
-    <div style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:15px;line-height:1.55;color:#1c1917">
-      <p style="margin:0 0 16px">${cuerpo}</p>
-      <hr style="border:0;border-top:1px solid #e7e5e4;margin:16px 0" />
-      <p style="margin:0;font-size:12px;line-height:1.6;color:#78716c">
-        ${escaparHtml(fecha.toISOString())}<br />
-        ${escaparHtml(origen)}<br />
-        ${email ? `Contacto: ${escaparHtml(email)}` : 'Sin email de contacto'}<br />
-        ${escaparHtml(agente || 'navegador desconocido')}
-      </p>
-    </div>
-  `.trim();
-
-  const respuesta = await fetch(RESEND_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${proveedor.apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: proveedor.remitente,
-      to: [proveedor.destino],
-      subject: 'QuéCocino · nueva sugerencia',
-      text: texto,
-      html,
-      ...(email ? { reply_to: email } : {}),
-    }),
-    // Un correo nunca se cachea; y no dejamos la accion esperando eternamente.
-    cache: 'no-store',
-    signal: AbortSignal.timeout(TIMEOUT_ENVIO_MS),
-  });
-
-  if (!respuesta.ok) {
-    // Resend explica el motivo en el cuerpo (clave invalida, dominio sin
-    // verificar, remitente no permitido...). Sin esto, depurar es a ciegas.
-    const detalle = await respuesta.text().catch(() => '');
-    throw new Error(`Resend ${respuesta.status}: ${detalle.replace(/\s+/g, ' ').slice(0, 300)}`);
-  }
+  return `https://wa.me/${numero}?text=${encodeURIComponent(texto)}`;
 }
 
 /**
- * Punto de entrada del buzon: valida, frena y envia. Nunca lanza hacia el
- * cliente: siempre devuelve `{ ok }` para que el formulario pueda pintar un
- * mensaje amable y dejar reintentar.
+ * Punto de entrada del buzon: valida, frena y prepara el enlace. Nunca lanza
+ * hacia el cliente: siempre devuelve `{ ok }` para que el formulario pueda
+ * pintar un mensaje amable y dejar reintentar.
  */
 export async function enviarSugerencia(payload: SuggestionPayload): Promise<SuggestionResult> {
   // 0) Honeypot: el campo `website` esta oculto en el formulario, asi que un
   // humano no puede rellenarlo. Si llega con algo es un bot: respondemos `ok`
-  // (que no aprenda nada) y no gastamos ni correo ni cupo.
+  // SIN enlace (que no aprenda nada) y no gastamos cupo.
   if (typeof payload?.website === 'string' && payload.website.trim() !== '') {
     console.info('[sugerencia] descartada por honeypot');
     return { ok: true };
@@ -345,26 +302,19 @@ export async function enviarSugerencia(payload: SuggestionPayload): Promise<Sugg
     };
   }
 
-  const email = typeof payload?.email === 'string' ? payload.email.trim() : '';
-
-  if (email && (email.length > MAX_EMAIL_CHARS || !EMAIL_RE.test(email))) {
-    return { ok: false, error: 'Ese email no parece válido. Revísalo o déjalo vacío.' };
-  }
-
   // 2) Freno anti-abuso (consume cupo).
   const ip = await ipDelCliente();
   const cupo = comprobarCupo(ip);
   if (!cupo.permitido) return { ok: false, error: cupo.error };
 
-  // 3) Sin proveedor configurado: el texto queda en los logs, nada se pierde.
-  const proveedor = leerProveedor();
+  // 3) Sin numero configurado: el texto queda en los logs, nada se pierde.
+  const numero = leerNumero();
   const { origen, agente } = await contextoPeticion();
   const fecha = new Date();
 
-  if (!proveedor) {
-    console.warn('[sugerencia] sin proveedor de correo configurado (no se envia)', {
+  if (!numero) {
+    console.warn('[sugerencia] sin numero de WhatsApp configurado (no se genera enlace)', {
       mensaje,
-      email: email || null,
       origen,
       fecha: fecha.toISOString(),
     });
@@ -374,22 +324,29 @@ export async function enviarSugerencia(payload: SuggestionPayload): Promise<Sugg
       error:
         process.env.NODE_ENV === 'production'
           ? 'El buzón de sugerencias no está disponible ahora mismo. Inténtalo más tarde.'
-          : 'Falta configurar RESEND_API_KEY y SUGGESTIONS_TO en .env.local (ver DEPLOY.md §3).',
+          : 'Falta configurar SUGGESTIONS_WHATSAPP en .env.local (ver DEPLOY.md §3 bis).',
     };
   }
 
-  // 4) Envio. Si falla, devolvemos el cupo: el usuario no tiene la culpa.
+  // 4) Enlace. Aqui no hay red ni proveedor externo, asi que no puede fallar por
+  // timeout; si revienta es un bug nuestro y devolvemos el cupo.
   try {
-    await enviarConResend(proveedor, { mensaje, email, origen, agente, fecha });
-    console.info('[sugerencia] enviada', { chars: mensaje.length, conEmail: Boolean(email) });
-    return { ok: true };
+    const whatsappUrl = construirEnlace(numero, mensaje, origen, agente, fecha);
+
+    // El numero solo se registra enmascarado: los logs de Vercel no son el sitio
+    // para publicarlo.
+    console.info('[sugerencia] enlace generado', {
+      chars: mensaje.length,
+      destino: `${numero.slice(0, 3)}***`,
+    });
+
+    return { ok: true, whatsappUrl };
   } catch (error) {
     devolverCupo(cupo.clave);
-    console.error('[sugerencia] fallo el envio', {
+    console.error('[sugerencia] no se pudo preparar el enlace', {
       mensaje: error instanceof Error ? error.message : String(error),
-      destino: proveedor.destino,
     });
-    return { ok: false, error: 'No hemos podido enviar tu sugerencia. Inténtalo en un momento.' };
+    return { ok: false, error: 'No hemos podido preparar tu sugerencia. Inténtalo en un momento.' };
   }
 }
 

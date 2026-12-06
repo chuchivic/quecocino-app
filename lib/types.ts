@@ -94,18 +94,28 @@ export type AnalyzeResult = AnalyzeSuccess | AnalyzeFailure;
 export type SuggestionPayload = {
   /** Texto libre de la sugerencia (ya recortado por el cliente). */
   message: string;
-  /** Email de contacto, OPCIONAL: solo si quiere respuesta. */
-  email?: string;
   /**
    * Honeypot anti-bots: en el formulario es un campo oculto que un humano
    * nunca rellena. Si llega con algo, el servidor lo descarta en silencio
-   * (ver lib/suggestions.ts) sin gastar ni un correo.
+   * (ver lib/suggestions.ts) sin generar ni un enlace.
    */
   website?: string;
 };
 
-/** Respuesta de la Server Action de sugerencias. */
-export type SuggestionResult = { ok: true } | { ok: false; error: string };
+/**
+ * Respuesta de la Server Action de sugerencias.
+ *
+ * POR QUE NO HAY `email`: el mensaje sale desde el propio WhatsApp del usuario,
+ * asi que responder es pulsar en el chat. Pedirle un correo era friccion
+ * gratuita (y un dato personal mas que guardar).
+ *
+ * `whatsappUrl` viene solo en el camino bueno. El honeypot responde `ok` SIN
+ * enlace a proposito: para un bot es un exito y no aprende nada. Para una
+ * persona ese caso no existe, porque el campo trampa esta oculto.
+ */
+export type SuggestionResult =
+  | { ok: true; whatsappUrl?: string }
+  | { ok: false; error: string };
 
 /**
  * Tope de caracteres de una sugerencia.

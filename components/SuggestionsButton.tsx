@@ -19,9 +19,9 @@ import { MAX_SUGGESTION_CHARS } from '@/lib/types';
  *  - Hoja inferior en movil (`items-end`) y dialogo centrado en escritorio
  *    (`sm:items-center`): en el movil el pulgar llega, en el portatil no
  *    aparece pegado al borde.
- *  - El email es OPCIONAL. Pedirlo obligatorio mataria la mitad de las
- *    sugerencias; sin el, la mayoria siguen siendo utiles.
- *  - Un solo campo de texto: cuanta menos friccion, mas ideas llegan.
+ *  - Un solo campo de texto y ni un dato personal: cuanta menos friccion, mas
+ *    ideas llegan. Ya no se pide email porque la respuesta sale del chat de
+ *    WhatsApp del propio usuario.
  *
  * ACCESIBILIDAD (lo que se suele olvidar en un modal):
  *  - `role="dialog"` + `aria-modal` + titulo enlazado con `aria-labelledby`.
@@ -31,31 +31,35 @@ import { MAX_SUGGESTION_CHARS } from '@/lib/types';
  *  - Los estados de envio y de error se anuncian con `role="status"` /
  *    `role="alert"`.
  *
- * DONDE ACABA EL TEXTO: en un correo (Server Action `sendSuggestion` ->
- * lib/suggestions.ts). No se guarda nada en el servidor.
+ * DONDE ACABA EL TEXTO: en tu WhatsApp. La Server Action (`sendSuggestion` ->
+ * lib/suggestions.ts) devuelve un enlace `wa.me` con el texto ya escrito y el
+ * usuario solo tiene que pulsar enviar. No se guarda nada en el servidor, y el
+ * numero de destino no existe en el navegador hasta ese momento (por eso no es
+ * un enlace `wa.me` fijo en el HTML: los rastreadores lo cosecharian).
  * ===========================================================================
  */
 
 /** Debajo de esto no hay sugerencia, hay un "ok" (mismo minimo que el servidor). */
 const MIN_CHARS = 5;
 
-/** Copia laxa de la validacion del servidor: aqui solo es feedback inmediato. */
-const MAX_EMAIL_CHARS = 160;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 export default function SuggestionsButton() {
   const [abierto, setAbierto] = useState(false);
   const [mensaje, setMensaje] = useState('');
-  const [email, setEmail] = useState('');
   /** Honeypot: un humano no lo ve, un bot lo rellena (ver lib/suggestions.ts). */
   const [trampa, setTrampa] = useState('');
 
   const [enviando, setEnviando] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [enviado, setEnviado] = useState(false);
+  /**
+   * Enlace `wa.me` con la sugerencia ya escrita. Sustituye al antiguo booleano
+   * `enviado`: aqui no se envia nada, se prepara el mensaje para que lo mande
+   * el propio usuario (ver la cabecera de lib/suggestions.ts).
+   */
+  const [enlace, setEnlace] = useState<string | null>(null);
 
   const botonRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const enlaceRef = useRef<HTMLAnchorElement>(null);
   const cerrarRef = useRef<HTMLButtonElement>(null);
 
   const limpio = mensaje.trim();
@@ -86,18 +90,18 @@ export default function SuggestionsButton() {
   }, [abierto]);
 
   /**
-   * Al confirmar el envio desaparece el textarea, asi que el foco se quedaria
-   * en el `<body>`: lo llevamos al boton "Cerrar" para que quien navega con
-   * teclado no se pierda.
+   * Al preparar el enlace desaparece el textarea, asi que el foco se quedaria
+   * en el `<body>`: lo llevamos al boton de WhatsApp (o a "Cerrar", si no hay
+   * enlace) para que quien navega con teclado no se pierda.
    */
   useEffect(() => {
-    if (enviado) cerrarRef.current?.focus();
-  }, [enviado]);
-
+    if (!enlace) return;
+    (enlaceRef.current ?? cerrarRef.current)?.focus();
+  }, [enlace]);
 
   function abrir() {
     setError(null);
-    setEnviado(false);
+    setEnlace(null);
     setAbierto(true);
   }
 
@@ -108,7 +112,7 @@ export default function SuggestionsButton() {
     botonRef.current?.focus();
   }
 
-  async function enviar(event: FormEvent<HTMLFormElement>) {
+  async function preparar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (enviando) return;
 
@@ -117,33 +121,32 @@ export default function SuggestionsButton() {
       return;
     }
 
-    const contacto = email.trim();
-    if (contacto && (contacto.length > MAX_EMAIL_CHARS || !EMAIL_RE.test(contacto))) {
-      setError('Ese email no parece válido. Revísalo o déjalo vacío.');
-      return;
-    }
-
     setEnviando(true);
     setError(null);
 
     try {
-      const resultado = await sendSuggestion({
-        message: limpio,
-        email: contacto || undefined,
-        website: trampa,
-      });
+      // El servidor valida, gasta cupo y devuelve el enlace: el numero de
+      // destino no esta en el navegador hasta este preciso momento.
+      const resultado = await sendSuggestion({ message: limpio, website: trampa });
 
       if (!resultado.ok) {
         setError(resultado.error);
         return;
       }
 
-      // Solo limpiamos al confirmar el envio: si falla, el texto sigue ahi.
-      setEnviado(true);
+      // Unico caso sin enlace: el honeypot respondio `ok` a un bot. Un humano
+      // no llega aqui, pero si algun dia se anade otro camino sin enlace, que
+      // lo vea en vez de quedarse mirando un formulario vacio.
+      if (!resultado.whatsappUrl) {
+        setError('No hemos podido preparar el enlace de WhatsApp. Inténtalo otra vez.');
+        return;
+      }
+
+      // Solo limpiamos al tener el enlace: si falla, el texto sigue ahi.
+      setEnlace(resultado.whatsappUrl);
       setMensaje('');
-      setEmail('');
     } catch {
-      setError('No hemos podido enviar tu sugerencia. Revisa tu conexión e inténtalo otra vez.');
+      setError('No hemos podido preparar tu sugerencia. Revisa tu conexión e inténtalo otra vez.');
     } finally {
       setEnviando(false);
     }
@@ -187,7 +190,8 @@ export default function SuggestionsButton() {
                   ¿Qué mejorarías?
                 </h2>
                 <p className="mt-1 text-sm leading-relaxed text-stone-600">
-                  Cuéntanos qué te falta o qué cambiarías. Lo leemos nosotros, no un robot.
+                  Cuéntanos qué te falta o qué cambiarías. Nos llega por WhatsApp y lo leemos
+                  nosotros, no un robot.
                 </p>
               </div>
               <button
@@ -200,33 +204,43 @@ export default function SuggestionsButton() {
               </button>
             </div>
 
-            {enviado ? (
-              /* Confirmacion. Nada de "gracias" generico: se dice que el
-                 mensaje ha llegado de verdad y que puede que no haya respuesta. */
+            {enlace ? (
+              /* Todo listo, pero NADA enviado todavia: quien manda es el
+                 usuario desde su WhatsApp. Un "ya nos ha llegado" aqui seria
+                 mentira, y enganar una vez quema el boton para siempre. */
               <div role="status" className="mt-6 space-y-3 text-center">
                 <span
                   aria-hidden="true"
                   className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-nevera-100 text-nevera-700"
                 >
-                  <IconoCheck />
+                  <IconoWhatsApp className="h-7 w-7" />
                 </span>
-                <p className="text-base font-semibold text-stone-900">
-                  ¡Gracias! Ya nos ha llegado.
+                <p className="text-base font-semibold text-stone-900">Tu sugerencia está lista</p>
+                <p className="text-sm leading-relaxed text-stone-600">
+                  Pulsa el botón: se abrirá WhatsApp con el texto ya escrito y solo tendrás que
+                  darle a enviar.
                 </p>
-                <p className="text-sm text-stone-600">
-                  La leemos todas, aunque no siempre podamos contestar.
-                </p>
+                <a
+                  ref={enlaceRef}
+                  href={enlace}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-nevera-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99]"
+                >
+                  <IconoWhatsApp />
+                  Abrir WhatsApp
+                </a>
                 <button
                   ref={cerrarRef}
                   type="button"
                   onClick={cerrar}
-                  className="w-full rounded-2xl bg-stone-900 px-5 py-3 text-sm font-semibold text-white transition active:scale-[0.99]"
+                  className="w-full rounded-2xl border border-stone-300 bg-white px-5 py-3 text-sm font-semibold text-stone-700 transition hover:bg-stone-50 active:scale-[0.99]"
                 >
                   Cerrar
                 </button>
               </div>
             ) : (
-              <form onSubmit={enviar} className="mt-5 space-y-4">
+              <form onSubmit={preparar} className="mt-5 space-y-4">
                 <div>
                   <label
                     htmlFor="sugerencia-mensaje"
@@ -247,29 +261,6 @@ export default function SuggestionsButton() {
                   />
                   <p className="mt-1 text-right text-[11px] text-stone-400">
                     {mensaje.length}/{MAX_SUGGESTION_CHARS}
-                  </p>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="sugerencia-email"
-                    className="text-xs font-semibold uppercase tracking-wide text-stone-500"
-                  >
-                    Tu email (opcional)
-                  </label>
-                  <input
-                    id="sugerencia-email"
-                    type="email"
-                    inputMode="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    maxLength={MAX_EMAIL_CHARS}
-                    placeholder="tu@email.com"
-                    className="mt-1.5 w-full rounded-2xl border border-stone-300 bg-white px-4 py-3 text-sm text-stone-800 placeholder:text-stone-400 focus:border-nevera-500 focus:outline-none focus:ring-2 focus:ring-nevera-200"
-                  />
-                  <p className="mt-1 text-[11px] text-stone-400">
-                    Solo si quieres que te contestemos.
                   </p>
                 </div>
 
@@ -301,12 +292,12 @@ export default function SuggestionsButton() {
                   disabled={!puedeEnviar}
                   className="w-full rounded-2xl bg-nevera-600 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-nevera-600/20 transition hover:bg-nevera-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-500 disabled:shadow-none"
                 >
-                  {enviando ? 'Enviando…' : 'Enviar sugerencia'}
+                  {enviando ? 'Preparando…' : 'Continuar en WhatsApp'}
                 </button>
 
                 <p className="text-center text-[11px] leading-relaxed text-stone-400">
-                  Sin registro y sin base de datos: el mensaje nos llega por correo y no se guarda
-                  en ningún sitio.
+                  Sin registro y sin base de datos: el mensaje sale desde tu propio WhatsApp y no
+                  se guarda en ningún sitio.
                 </p>
               </form>
             )}
@@ -359,18 +350,22 @@ function IconoCerrar() {
   );
 }
 
-/** Check del estado "enviado". */
-function IconoCheck() {
+/** Burbuja de chat: el gesto de WhatsApp sin dibujar su logo (marca registrada). */
+function IconoWhatsApp({ className = 'h-5 w-5' }: { className?: string }) {
   return (
     <svg
       aria-hidden="true"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
-      className="h-7 w-7"
+      strokeWidth={1.8}
+      className={className}
     >
-      <path strokeLinecap="round" strokeLinejoin="round" d="m5 13 4 4L19 7" />
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M20.5 11.7a8.5 8.5 0 0 1-12.6 7.5L3.5 20.5l1.4-4.2A8.5 8.5 0 1 1 20.5 11.7Z"
+      />
     </svg>
   );
 }
